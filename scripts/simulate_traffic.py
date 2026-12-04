@@ -82,7 +82,9 @@ def simulate(
 
         latencies.append(response.inference_latency_ms)
         predictions.append(response.prediction)
-        probabilities.append(response.probability)
+        # A model without predict_proba answers with a class only.
+        if response.probability is not None:
+            probabilities.append(response.probability)
         versions[response.model_version] = versions.get(response.model_version, 0) + 1
 
         # Ground truth arrives for a share of requests, mimicking a real

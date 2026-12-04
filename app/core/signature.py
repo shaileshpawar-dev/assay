@@ -119,7 +119,12 @@ class ModelSignature(BaseModel):
             data["features"] = features
             if "outputs" in data and "target" not in data:
                 outs = data["outputs"]
-                if isinstance(outs, list) and outs and isinstance(outs[0], dict) and "name" in outs[0]:
+                if (
+                    isinstance(outs, list)
+                    and outs
+                    and isinstance(outs[0], dict)
+                    and "name" in outs[0]
+                ):
                     data["target"] = outs[0]["name"]
         return data
 

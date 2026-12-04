@@ -19,6 +19,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from app.core.config import DataConfig, Settings, get_settings
@@ -166,6 +167,7 @@ class PredictionService:
         probability = None
         try:
             from app.training.evaluate import predict_proba as get_probs
+
             probability = float(get_probs(model.pipeline, frame)[0])
             prediction = int(probability >= effective_threshold)
         except Exception:
@@ -254,6 +256,7 @@ class PredictionService:
         probabilities = None
         try:
             from app.training.evaluate import predict_proba as get_probs
+
             probabilities = get_probs(model.pipeline, frame)
             predictions = (probabilities >= effective_threshold).astype(int)
         except Exception:
@@ -304,7 +307,11 @@ class PredictionService:
             n_instances=len(instances),
             predictions=[int(p) for p in predictions],
             prediction_labels=[model.label_for(int(p)) for p in predictions],
-            probabilities=[round(float(p), 6) for p in probabilities] if probabilities is not None else None,
+            probabilities=(
+                [round(float(p), 6) for p in probabilities]
+                if probabilities is not None
+                else None
+            ),
             threshold=round(effective_threshold, 6) if probabilities is not None else None,
             inference_latency_ms=round(latency_ms, 3),
         )
@@ -329,6 +336,7 @@ class PredictionService:
             started = time.perf_counter()
             frame = prepare_inference_frame([features], self._data_config(shadow))
             from app.training.evaluate import predict_proba as get_probs
+
             probability = float(get_probs(shadow.pipeline, frame)[0])
             latency_ms = (time.perf_counter() - started) * 1000
             self.inference_log.record(

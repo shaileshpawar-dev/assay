@@ -2,13 +2,11 @@
 
 import json
 from unittest.mock import MagicMock
-import pytest
-from pydantic import ValidationError
 
-from app.core.signature import FeatureSpec, ModelSignature
+from app.api.routes.dashboard import _models_section
+from app.core.signature import ModelSignature
 from app.registry.context import signature_of
 from app.schemas.model import ModelStage, ModelStatus, ModelVersion
-from app.api.routes.dashboard import _models_section
 
 
 def test_valid_internally_serialized_model_signature():
@@ -104,7 +102,9 @@ def test_dashboard_loading_with_invalid_and_multiple_valid_models(monkeypatch):
         "features": [{"name": "amount", "kind": "numeric", "dtype": "float64"}],
     }
     malformed_sig = {
-        "inputs": [{"name": "x", "type": "double"}]  # missing dataset_name, target, class_labels
+        "inputs": [
+            {"name": "x", "type": "double"}
+        ]  # missing dataset_name, target, class_labels
     }
 
     v_valid_1 = ModelVersion(
@@ -179,10 +179,11 @@ def test_dashboard_loading_with_invalid_and_multiple_valid_models(monkeypatch):
 
 def test_api_upload_signature_handling(api_client):
     """Test 6: Pretrained model upload with external signature format."""
-    import joblib
     import io
-    from sklearn.linear_model import LogisticRegression
+
+    import joblib
     import numpy as np
+    from sklearn.linear_model import LogisticRegression
 
     model = LogisticRegression()
     model.fit(np.array([[1.0], [2.0], [3.0], [4.0]]), np.array([0, 0, 1, 1]))
@@ -190,12 +191,14 @@ def test_api_upload_signature_handling(api_client):
     joblib.dump(model, buf)
     artifact_bytes = buf.getvalue()
 
-    external_sig = json.dumps({
-        "dataset_name": "api_test_data",
-        "target": "target_col",
-        "class_labels": ["0", "1"],
-        "inputs": [{"name": "feature_x", "type": "double"}]
-    })
+    external_sig = json.dumps(
+        {
+            "dataset_name": "api_test_data",
+            "target": "target_col",
+            "class_labels": ["0", "1"],
+            "inputs": [{"name": "feature_x", "type": "double"}],
+        }
+    )
 
     res = api_client.post(
         "/api/v1/models/test_upload_external_sig/upload",

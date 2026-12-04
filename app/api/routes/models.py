@@ -13,10 +13,13 @@ walked into service one legal hop at a time.
 
 from __future__ import annotations
 
+import shutil
+import uuid
 from typing import Any, Literal
 
-from fastapi import APIRouter, Body, Query, Request
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 from pydantic import BaseModel, Field
+from starlette.datastructures import UploadFile
 
 from app.api.security import request_actor
 from app.api.serving import get_prediction_service
@@ -90,7 +93,9 @@ def list_models() -> dict[str, Any]:
                 }
             )
         except Exception as exc:
-            logger.warning("models.list_entry_failed", extra={"model": name, "error": str(exc)})
+            logger.warning(
+                "models.list_entry_failed", extra={"model": name, "error": str(exc)}
+            )
             models.append(
                 {
                     **item,
@@ -488,17 +493,23 @@ def set_tags(name: str, version: int, tags: dict[str, str] = Body(...)) -> Model
     return get_registry().set_tags(name, version, tags)
 
 
-from fastapi import HTTPException
-import uuid
-import os
-import shutil
-
 MAX_MODEL_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
 
-@router.post("/{name}/upload", response_model=ModelVersion, summary="Upload a pre-trained model")
+
+def _form_text(value: str | UploadFile | None, field: str) -> str | None:
+    """A text field of a multipart form, refusing a file sent in its place."""
+    if value is None or isinstance(value, str):
+        return value
+    raise HTTPException(400, f"multipart field {field!r} must be text, not a file")
+
+
+@router.post(
+    "/{name}/upload", response_model=ModelVersion, summary="Upload a pre-trained model"
+)
 async def upload_model(name: str, request: Request) -> ModelVersion:
     """Upload a pre-trained model artifact via raw binary streaming or multipart form."""
     import secrets
+
     from app.core.config import get_settings
     from app.core.signature import SignatureError, validate_model_name
 
@@ -506,9 +517,10 @@ async def upload_model(name: str, request: Request) -> ModelVersion:
     if not settings.security.allow_model_upload:
         token = settings.security.model_upload_token
         auth_header = (
-            request.headers.get("X-Upload-Token")
-            or request.headers.get("Authorization", "")
-        ).replace("Bearer ", "").strip()
+            (request.headers.get("X-Upload-Token") or request.headers.get("Authorization", ""))
+            .replace("Bearer ", "")
+            .strip()
+        )
         authorized = False
         if token and auth_header:
             try:
@@ -528,7 +540,7 @@ async def upload_model(name: str, request: Request) -> ModelVersion:
     try:
         validate_model_name(name)
     except SignatureError as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, str(e)) from e
 
     content_type = request.headers.get("content-type", "").lower()
     is_multipart = content_type.startswith("multipart/form-data")
@@ -537,29 +549,39 @@ async def upload_model(name: str, request: Request) -> ModelVersion:
     sig_str = request.headers.get("X-Model-Signature")
     metrics_str = request.headers.get("X-Model-Metrics")
 
-    uploaded_file = None
+    uploaded_file: UploadFile | None = None
     if is_multipart:
         form = await request.form()
         file_field = form.get("file")
-        if file_field is not None and hasattr(file_field, "filename"):
+        if isinstance(file_field, UploadFile):
             uploaded_file = file_field
             filename = filename or file_field.filename
-        sig_str = sig_str or form.get("signature") or form.get("X-Model-Signature")
-        metrics_str = metrics_str or form.get("metrics") or form.get("X-Model-Metrics")
+        sig_str = (
+            sig_str
+            or _form_text(form.get("signature"), "signature")
+            or _form_text(form.get("X-Model-Signature"), "X-Model-Signature")
+        )
+        metrics_str = (
+            metrics_str
+            or _form_text(form.get("metrics"), "metrics")
+            or _form_text(form.get("X-Model-Metrics"), "X-Model-Metrics")
+        )
 
     if not filename:
         raise HTTPException(400, "No X-File-Name header or multipart file provided")
-    
+
     ext = filename.split(".")[-1].lower()
     if ext not in ("pkl", "joblib"):
-        raise HTTPException(400, f"Unsupported file extension: .{ext}. Only .pkl and .joblib are supported.")
-    
+        raise HTTPException(
+            400, f"Unsupported file extension: .{ext}. Only .pkl and .joblib are supported."
+        )
+
     settings = get_settings()
     upload_id = str(uuid.uuid4())
     upload_dir = settings.paths.models_dir / "uploads" / upload_id
     upload_dir.mkdir(parents=True, exist_ok=True)
     temp_path = upload_dir / f"model.{ext}"
-    
+
     def cleanup():
         shutil.rmtree(upload_dir, ignore_errors=True)
 
@@ -594,35 +616,39 @@ async def upload_model(name: str, request: Request) -> ModelVersion:
         raise
     except Exception as e:
         cleanup()
-        raise HTTPException(500, f"Error saving upload: {e}")
+        raise HTTPException(500, f"Error saving upload: {e}") from e
 
     # Validate size
     if size == 0:
         cleanup()
         raise HTTPException(400, "Uploaded file is empty")
-        
+
     # Check if we can load it to verify it's a valid model
     try:
         import joblib
+
         model = joblib.load(str(temp_path))
         if not hasattr(model, "predict"):
             cleanup()
-            raise HTTPException(400, "Uploaded artifact is not an estimator (missing predict method).")
+            raise HTTPException(
+                400, "Uploaded artifact is not an estimator (missing predict method)."
+            )
     except HTTPException:
         cleanup()
         raise
     except Exception as e:
         cleanup()
-        raise HTTPException(400, f"Could not deserialize uploaded artifact: {e}")
+        raise HTTPException(400, f"Could not deserialize uploaded artifact: {e}") from e
 
     import json
+
     params = {}
     if metrics_str and str(metrics_str).strip():
         try:
             params["client_metrics"] = json.loads(str(metrics_str).strip())
-        except Exception:
+        except Exception as e:
             cleanup()
-            raise HTTPException(400, "Invalid JSON in X-Model-Metrics header")
+            raise HTTPException(400, "Invalid JSON in X-Model-Metrics header") from e
 
     from app.core.signature import ModelSignature
 
@@ -646,18 +672,23 @@ async def upload_model(name: str, request: Request) -> ModelVersion:
             signature = parsed_sig.model_dump(mode="json")
         except Exception as e:
             cleanup()
-            raise HTTPException(400, f"Invalid model signature: {e}")
+            raise HTTPException(400, f"Invalid model signature: {e}") from e
     elif hasattr(model, "feature_names_in_") and model.feature_names_in_ is not None:
         try:
             classes = getattr(model, "classes_", [0, 1])
             class_labels = [str(c) for c in classes] if len(classes) == 2 else ["0", "1"]
-            feats = [{"name": str(fn), "kind": "numeric", "dtype": "float64"} for fn in model.feature_names_in_]
-            parsed_sig = ModelSignature.model_validate({
-                "dataset_name": name,
-                "target": "target",
-                "class_labels": class_labels,
-                "features": feats,
-            })
+            feats = [
+                {"name": str(fn), "kind": "numeric", "dtype": "float64"}
+                for fn in model.feature_names_in_
+            ]
+            parsed_sig = ModelSignature.model_validate(
+                {
+                    "dataset_name": name,
+                    "target": "target",
+                    "class_labels": class_labels,
+                    "features": feats,
+                }
+            )
             signature = parsed_sig.model_dump(mode="json")
         except Exception:
             signature = None
@@ -669,11 +700,14 @@ async def upload_model(name: str, request: Request) -> ModelVersion:
             "model_name": name,
             "algorithm": "uploaded",
             "signature": signature,
-            "feature_columns": [f["name"] for f in signature.get("features", [])] if signature else [],
+            "feature_columns": (
+                [f["name"] for f in signature.get("features", [])] if signature else []
+            ),
         }
         sidecar.write_text(json.dumps(metadata, indent=2))
-    except Exception:
-        pass
+    except Exception as e:
+        # The sidecar is a convenience copy; the registry record is authoritative.
+        logger.warning("models.upload_sidecar_failed", extra={"model": name, "error": str(e)})
 
     # Register
     try:
@@ -690,7 +724,6 @@ async def upload_model(name: str, request: Request) -> ModelVersion:
         )
     except Exception as e:
         cleanup()
-        raise HTTPException(500, f"Failed to register uploaded model: {e}")
+        raise HTTPException(500, f"Failed to register uploaded model: {e}") from e
 
     return version
-

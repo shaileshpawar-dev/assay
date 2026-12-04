@@ -20,14 +20,11 @@ see ``docs/deployment.md`` for the intended production posture.
 
 from __future__ import annotations
 
-import secrets
-from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
 from fastapi import Request
 
 from app.core.config import Settings, get_settings
-from app.core.exceptions import AuthenticationError
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
@@ -73,13 +70,16 @@ class NoAuthBackend:
     def authenticate(self, request: Request) -> Principal:
         return ANONYMOUS
 
+
 def build_auth_backend(settings: Settings | None = None) -> NoAuthBackend:
     return NoAuthBackend()
+
 
 def request_actor(request: Request) -> str:
     """Who is making this request, as the audit log should record it."""
     principal = getattr(request.state, "principal", None)
     return principal.subject if principal is not None else ANONYMOUS.subject
+
 
 class AuthMiddlewareState:
     """Holds the backend and decides which requests need credentials."""

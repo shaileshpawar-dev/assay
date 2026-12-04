@@ -341,9 +341,21 @@ def test_all_candidates_failed_error_summarization(settings):
     from app.automl.runner import Candidate
 
     candidates = [
-        Candidate("logistic_regression", status="failed", error="data validation failed: duplicate_row_fraction_below_limit"),
-        Candidate("random_forest", status="failed", error="data validation failed: duplicate_row_fraction_below_limit"),
-        Candidate("hist_gradient_boosting", status="failed", error="data validation failed: duplicate_row_fraction_below_limit"),
+        Candidate(
+            "logistic_regression",
+            status="failed",
+            error="data validation failed: duplicate_row_fraction_below_limit",
+        ),
+        Candidate(
+            "random_forest",
+            status="failed",
+            error="data validation failed: duplicate_row_fraction_below_limit",
+        ),
+        Candidate(
+            "hist_gradient_boosting",
+            status="failed",
+            error="data validation failed: duplicate_row_fraction_below_limit",
+        ),
     ]
     unique_errors = []
     for c in candidates:

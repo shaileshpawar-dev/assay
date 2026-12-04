@@ -519,7 +519,9 @@ class Settings(BaseSettings):
         if data.get("alerts", {}).get("webhook_url"):
             data["alerts"]["webhook_url"] = "***redacted***"
         if data.get("security", {}).get("model_upload_token"):
-            data["security"]["model_upload_token"] = "***redacted***"
+            data["security"][
+                "model_upload_token"
+            ] = "***redacted***"  # noqa: S105 - placeholder
         return data
 
 

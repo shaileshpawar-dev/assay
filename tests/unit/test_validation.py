@@ -172,12 +172,14 @@ def test_inferred_identifier_permits_repeated_identifiers(settings):
 
     # 550 unique IDs across 600 rows: > 50% unique ratio and named sample_id
     ids = list(range(1000, 1550)) + list(range(1000, 1050))
-    df = pd.DataFrame({
-        "sample_id": ids,  # repeated subject IDs
-        "feat_a": np.random.randn(600),
-        "feat_b": np.random.randn(600),
-        "target": np.random.choice([0, 1], size=600),
-    })
+    df = pd.DataFrame(
+        {
+            "sample_id": ids,  # repeated subject IDs
+            "feat_a": np.random.randn(600),
+            "feat_b": np.random.randn(600),
+            "target": np.random.choice([0, 1], size=600),
+        }
+    )
     profile = profile_frame(df, target_override="target")
     assert any(c.name == "sample_id" and c.likely_identifier for c in profile.columns)
 
@@ -189,7 +191,8 @@ def test_inferred_identifier_permits_repeated_identifiers(settings):
     # Validation should NOT fail sample_id for uniqueness
     report = validate_dataset(df, target="target", settings=scoped_settings)
     unique_failures = [
-        r for r in report.results
+        r
+        for r in report.results
         if r.expectation == "column_values_unique" and r.column == "sample_id"
     ]
     assert len(unique_failures) == 0, "inferred identifiers must not enforce unique=True"
@@ -210,16 +213,18 @@ def test_explicit_reference_contract_enforces_uniqueness(valid_frame, settings):
 
 def test_duplicate_row_fraction_limits_enforced(settings):
     """Verify duplicate row fraction above and below the configured limit."""
-    from app.data.validation import NativeValidationEngine, build_schema
-    from app.data.contract import contract_for_target
     from app.automl.profiler import profile_frame
+    from app.data.contract import contract_for_target
+    from app.data.validation import NativeValidationEngine, build_schema
 
     # Baseline: 600 rows, 1% limit means <= 6 duplicate rows allowed
-    base_rows = pd.DataFrame({
-        "f1": np.arange(600, dtype=float),
-        "f2": np.arange(600, dtype=float),
-        "target": np.random.choice([0, 1], size=600),
-    })
+    base_rows = pd.DataFrame(
+        {
+            "f1": np.arange(600, dtype=float),
+            "f2": np.arange(600, dtype=float),
+            "target": np.random.choice([0, 1], size=600),
+        }
+    )
 
     # Case A: Below limit (3 duplicates = 3/600 = 0.5% <= 1%)
     df_below = base_rows.copy()
@@ -228,7 +233,9 @@ def test_duplicate_row_fraction_limits_enforced(settings):
     settings_below = contract_for_target(df_below, "target", profile=profile_below)
     engine_below = NativeValidationEngine(settings_below.validation, settings_below.data)
     rep_below = engine_below.validate(df_below, build_schema(settings_below.data), "uploaded")
-    dup_below = [r for r in rep_below.results if r.expectation == "duplicate_row_fraction_below_limit"]
+    dup_below = [
+        r for r in rep_below.results if r.expectation == "duplicate_row_fraction_below_limit"
+    ]
     assert dup_below and dup_below[0].success is True
 
     # Case B: Above limit (9 duplicates = 9/600 = 1.5% > 1%)
@@ -238,5 +245,7 @@ def test_duplicate_row_fraction_limits_enforced(settings):
     settings_above = contract_for_target(df_above, "target", profile=profile_above)
     engine_above = NativeValidationEngine(settings_above.validation, settings_above.data)
     rep_above = engine_above.validate(df_above, build_schema(settings_above.data), "uploaded")
-    dup_above = [r for r in rep_above.results if r.expectation == "duplicate_row_fraction_below_limit"]
+    dup_above = [
+        r for r in rep_above.results if r.expectation == "duplicate_row_fraction_below_limit"
+    ]
     assert dup_above and dup_above[0].success is False and dup_above[0].blocking is True

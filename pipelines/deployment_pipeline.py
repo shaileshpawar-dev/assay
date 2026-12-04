@@ -134,12 +134,14 @@ def _smoke_test() -> tuple[bool, str]:
     except Exception as exc:
         return False, f"smoke request raised: {exc}"
 
-    if not 0.0 <= response.probability <= 1.0:
-        return False, f"probability out of range: {response.probability}"
+    probability = response.probability
+    if probability is not None and not 0.0 <= probability <= 1.0:
+        return False, f"probability out of range: {probability}"
     if response.prediction not in (0, 1):
         return False, f"prediction was not binary: {response.prediction}"
+    scored = f"p={probability:.4f}" if probability is not None else "class only"
     return True, (
-        f"scored v{response.model_version} p={response.probability:.4f} "
+        f"scored v{response.model_version} {scored} "
         f"in {response.inference_latency_ms:.1f}ms"
     )
 
