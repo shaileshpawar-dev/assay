@@ -196,10 +196,13 @@ endpoints bill per instance-hour and are created by the deployment pipeline
 against an approved model version. Infrastructure and model rollout are separate
 lifecycles.
 
-### ECS / Fargate — what is actually deployed
+### ECS / Fargate — the path the AWS deployment used
 
-This is the path the live deployment uses. The SageMaker path below it is the
-alternative the provider interface supports; it is not what runs today.
+This is how the platform ran on AWS from September to October 2026, as FMOps.
+That deployment has been decommissioned, so the names below (`fmops-dev-*`)
+refer to resources that no longer exist; the Terraform still provisions them
+unchanged. The SageMaker path further down is the alternative the provider
+interface supports; it never served live traffic.
 
 ```
 Internet ──HTTP:80──▶ ALB fmops-dev-alb ──:8000──▶ ECS service fmops-dev-api
@@ -275,6 +278,9 @@ eval "$(terraform output -raw fmops_env_exports)"
 assay aws status
 ```
 
+The Terraform outputs still use the pre-rename `FMOPS_*` names, which Assay
+accepts for one phase alongside `ASSAY_*`.
+
 ### 3. Push images and deploy
 
 ```bash
@@ -313,7 +319,9 @@ curl -X POST localhost:8000/api/v1/deployments/terminate
 
 **Configuration**
 - [ ] `ASSAY_ENV=production` (strict gates, manual approval, canary, docs off)
-- [ ] `ASSAY_SECURITY__AUTH_BACKEND=api_key` with generated keys
+- [ ] `ASSAY_SECURITY__API_KEYS` set to generated keys, one per person or
+      service, each with the narrowest role it needs (the production profile
+      already sets `auth_backend: api_key`)
 - [ ] `ASSAY_SECURITY__CORS_ALLOW_ORIGINS` set to real origins, not `["*"]`
 - [ ] `ASSAY_LOG_FORMAT=json`
 - [ ] Secrets from a secret manager, never a file
@@ -340,8 +348,9 @@ curl -X POST localhost:8000/api/v1/deployments/terminate
 
 - No secrets in git; `.gitignore` and a CI check both enforce it
 - Every config dump and log line redacts secrets
-- API key auth with `secrets.compare_digest`; keys are logged only as an
-  8-character hash tag
+- API key auth with `secrets.compare_digest`; every key carries a role
+  (viewer, engineer or approver), and the audit log names the key, or shows an
+  8-character hash tag for an unnamed one, never the key itself
 - Request validation via pydantic with explicit ranges; unknown fields rejected
 - Batch size cap
 - Non-root containers, multi-stage builds, `no-new-privileges`
@@ -356,8 +365,9 @@ curl -X POST localhost:8000/api/v1/deployments/terminate
 
 **Explicitly not implemented**
 
-- **No user identity or RBAC.** `AuthBackend` is a shared-secret interface with a
-  clean seam for OIDC/JWT; there are no users, roles or per-principal scopes.
+- **Roles, but no user identity.** Keys are shared secrets with one of three
+  roles; there are no user accounts, no SSO and no per-resource scopes.
+  `AuthBackend` is the seam for OIDC/JWT.
 - **No rate limiting.** Put an API gateway or reverse proxy in front.
 - **No TLS termination.** The app assumes a load balancer in front of it.
 - **No encryption at rest for the local SQLite database.** On AWS, use RDS with

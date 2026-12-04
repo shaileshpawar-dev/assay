@@ -1,0 +1,58 @@
+# Roadmap
+
+Assay's core rule — a model reaches live traffic only on recorded evidence —
+already holds for classic models. The roadmap extends the same rule to LLM
+prompts and inference endpoints, then measures it. Ten phases, about 20 weeks
+part-time; phases 0–5 make a complete project on their own.
+
+A phase is done only when every box in its gate is ticked, and a capability is
+described as working in the README only after its phase is done.
+
+## Release-safety invariants
+
+Every phase must keep these true.
+
+| # | Invariant |
+|---|---|
+| I1 | **No hallmark, no traffic.** A route serves an artifact only under a valid, signed decision ("hallmark") whose digest matches it |
+| I2 | **Evidence binding.** A hallmark stays valid only while every digest it names — artifact, golden set, judge, policy — is unchanged |
+| I3 | **Calibrated judges only.** LLM-judge output gates a release only if its measured agreement with human labels clears policy |
+| I4 | **No promotion on noise.** A candidate wins only if the lower bound of its paired confidence interval clears the margin |
+| I5 | **Separation of duties.** Where a human is required, the approver is not the author, and approval re-runs every check |
+| I6 | **Live traffic needs production scope.** A staging approval permits shadow traffic only |
+| I7 | **Performance non-regression.** An endpoint stays within its latency, throughput and cost baseline on the same hardware |
+| I8 | **Online evidence removes trust, never creates it.** It can stop or roll back a release, never promote one alone |
+| I9 | **Rollback is always available,** and every rollback is audited |
+| I10 | **Tamper-evident audit.** Every state change is recorded in an append-only hash chain |
+
+## Phases
+
+| Phase | Outcome | Gate | Status |
+|---|---|---|---|
+| 0 | Stabilise and rename: green CI, honest docs, roles-based auth, the name Assay | 10 CI jobs green; writes need a key | In progress |
+| 1 | Unified artifacts and policies: one registry for models, prompts, endpoint configs, judges and golden sets, content-addressed; policies as versioned code | Digest property tests pass | Planned |
+| 2 | Hallmarks and enforcement: signed decisions, routes owned by Assay, staleness, prompt invoke path | Every bypass-matrix row closed by a test | Planned |
+| 3 | Governed gateway: LiteLLM as the data plane, hallmark-driven canary and shadow, budgets, guardrails | Auto-rollback on an injected breach | Planned |
+| 4 | Golden sets and paired evaluation: bootstrap intervals, minimum detectable effect, refusal on noise | Type-I ≤ 5% and power ≥ 80% in simulation | Planned |
+| 5 | Calibrated judges: agreement with human labels (English and Japanese) as a gate precondition | An uncalibrated judge cannot gate | Planned |
+| 6 | Online evaluation and LLM drift, checked against hidden labels | A planted regression is rolled back online | Planned |
+| 7 | Performance and cost evidence: vLLM endpoint configs, quantization frontier, performance gate | A faster but worse config is refused | Planned |
+| 8 | Platform hardening: Postgres, external workers, kind and Helm, OpenTelemetry, chaos tests | Every chaos scenario recovers | Planned |
+| 9 | Proof and presentation: scenario suite, reports from committed scripts, post-mortems | A fresh clone reaches a refused release within 15 minutes | Planned |
+
+## Phase 0 gate
+
+- [x] Batch-prediction `NameError` fixed; ruff, black and mypy clean
+- [x] CI checks the serving process's uid instead of the image's default user
+- [x] Write authentication restored with viewer, engineer and approver roles
+- [x] Package, CLI, environment prefix, console and images renamed to Assay, with `FMOPS_*` and `fmops` still accepted for one phase
+- [x] README reconciled with the configuration, guarded by a docs-claims test
+- [ ] All 10 CI jobs green on the default branch
+- [ ] Repository renamed on GitHub
+- [ ] A live deployment serves the console and refuses writes without a key
+
+## Out of scope
+
+Domain applications, a home-grown gateway (LiteLLM is reused), a tracing
+backend (OpenTelemetry is exported), fine-tuning pipelines, a feature store,
+an MCP gateway or agent sandbox, multi-cloud, and GPU cluster management.
