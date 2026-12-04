@@ -32,10 +32,10 @@ exercised locally rather than only asserted about.
 
 ```bash
 docker compose --profile s3 up -d minio
-export FMOPS_AWS__ENABLED=true \
-       FMOPS_AWS__S3_BUCKET=fmops \
-       AWS_ACCESS_KEY_ID=fmopsadmin \
-       AWS_SECRET_ACCESS_KEY=fmopsadmin123 \
+export ASSAY_AWS__ENABLED=true \
+       ASSAY_AWS__S3_BUCKET=assay \
+       AWS_ACCESS_KEY_ID=assayadmin \
+       AWS_SECRET_ACCESS_KEY=assayadmin123 \
        AWS_ENDPOINT_URL=http://localhost:9000
 ```
 
@@ -95,10 +95,10 @@ not loaded a model yet.
 ## Deployment strategies
 
 ```bash
-fmops deploy --version 3 --strategy blue_green
-fmops deploy --version 3 --strategy canary
-fmops deploy --version 3 --strategy shadow
-fmops rollback
+assay deploy --version 3 --strategy blue_green
+assay deploy --version 3 --strategy canary
+assay deploy --version 3 --strategy shadow
+assay rollback
 ```
 
 ### Blue/green
@@ -161,8 +161,8 @@ is logged and swallowed, so a broken candidate cannot degrade production.
 ## Rollback
 
 ```bash
-fmops rollback
-fmops rollback --to-version 5 --reason "latency regression"
+assay rollback
+assay rollback --to-version 5 --reason "latency regression"
 curl -X POST localhost:8000/api/v1/deployments/rollback
 ```
 
@@ -272,7 +272,7 @@ the limitations table in the README.
 
 ```bash
 eval "$(terraform output -raw fmops_env_exports)"
-fmops aws status
+assay aws status
 ```
 
 ### 3. Push images and deploy
@@ -283,8 +283,8 @@ SHA=$(git rev-parse --short=7 HEAD)
 docker build -f docker/inference.Dockerfile -t "$ECR_REGISTRY/inference:$SHA" .
 docker push "$ECR_REGISTRY/inference:$SHA"
 
-export FMOPS_DEPLOYMENT__PROVIDER=sagemaker
-export FMOPS_AWS__SAGEMAKER_TRAINING_IMAGE="$ECR_REGISTRY/inference:$SHA"
+export ASSAY_DEPLOYMENT__PROVIDER=sagemaker
+export ASSAY_AWS__SAGEMAKER_TRAINING_IMAGE="$ECR_REGISTRY/inference:$SHA"
 python -m pipelines.deployment_pipeline --strategy canary
 ```
 
@@ -305,17 +305,17 @@ step sequence, a different mechanism.
 the deployment pipeline:
 
 ```bash
-fmops deploy --help          # see terminate
+assay deploy --help          # see terminate
 curl -X POST localhost:8000/api/v1/deployments/terminate
 ```
 
 ## Production checklist
 
 **Configuration**
-- [ ] `FMOPS_ENV=production` (strict gates, manual approval, canary, docs off)
-- [ ] `FMOPS_SECURITY__AUTH_BACKEND=api_key` with generated keys
-- [ ] `FMOPS_SECURITY__CORS_ALLOW_ORIGINS` set to real origins, not `["*"]`
-- [ ] `FMOPS_LOG_FORMAT=json`
+- [ ] `ASSAY_ENV=production` (strict gates, manual approval, canary, docs off)
+- [ ] `ASSAY_SECURITY__AUTH_BACKEND=api_key` with generated keys
+- [ ] `ASSAY_SECURITY__CORS_ALLOW_ORIGINS` set to real origins, not `["*"]`
+- [ ] `ASSAY_LOG_FORMAT=json`
 - [ ] Secrets from a secret manager, never a file
 
 **Infrastructure**

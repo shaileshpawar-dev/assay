@@ -17,18 +17,18 @@ import argparse
 import sys
 from typing import Any
 
-from app.core.config import get_settings
-from app.core.exceptions import FMOpsError
-from app.core.logging import configure_from_settings, get_logger
-from app.core.utils import write_json
-from app.data.preprocessing import split_features_target
-from app.data.versioning import get_dataset_registry
-from app.registry.factory import get_registry
-from app.training.approval import compare_to_production, evaluate_approval
-from app.training.evaluate import evaluate_model, predict_proba, select_threshold
-from app.training.train import load_model
+from assay.core.config import get_settings
+from assay.core.exceptions import AssayError
+from assay.core.logging import configure_from_settings, get_logger
+from assay.core.utils import write_json
+from assay.data.preprocessing import split_features_target
+from assay.data.versioning import get_dataset_registry
+from assay.registry.factory import get_registry
+from assay.training.approval import compare_to_production, evaluate_approval
+from assay.training.evaluate import evaluate_model, predict_proba, select_threshold
+from assay.training.train import load_model
 
-logger = get_logger("fmops.pipeline.evaluation")
+logger = get_logger("assay.pipeline.evaluation")
 
 
 def run(
@@ -56,7 +56,7 @@ def run(
 
     try:
         pipeline = load_model(model_version.artifact_uri)
-    except FMOpsError as exc:
+    except AssayError as exc:
         return 1, {"status": "failed", "error": exc.message}
 
     datasets = get_dataset_registry()
@@ -116,7 +116,7 @@ def run(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="FMOps evaluation pipeline")
+    parser = argparse.ArgumentParser(description="Assay evaluation pipeline")
     parser.add_argument("--version", type=int)
     parser.add_argument("--dataset-version")
     parser.add_argument("--report")

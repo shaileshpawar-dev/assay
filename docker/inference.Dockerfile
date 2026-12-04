@@ -24,34 +24,34 @@ RUN python -m venv /opt/venv \
 
 FROM python:3.12-slim-bookworm AS runtime
 
-LABEL org.opencontainers.image.title="fmops-inference" \
-      org.opencontainers.image.description="FMOps real-time inference endpoint"
+LABEL org.opencontainers.image.title="assay-inference" \
+      org.opencontainers.image.description="Assay real-time inference endpoint"
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PATH="/opt/venv/bin:$PATH" \
-    FMOPS_ENV=production \
-    FMOPS_LOG_FORMAT=json \
-    FMOPS_SERVER__DOCS_ENABLED=false \
-    FMOPS_TUNING__ENABLED=false
+    ASSAY_ENV=production \
+    ASSAY_LOG_FORMAT=json \
+    ASSAY_SERVER__DOCS_ENABLED=false \
+    ASSAY_TUNING__ENABLED=false
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl \
  && rm -rf /var/lib/apt/lists/* \
- && groupadd --gid 10001 fmops \
- && useradd --uid 10001 --gid fmops --create-home --shell /usr/sbin/nologin fmops
+ && groupadd --gid 10001 assay \
+ && useradd --uid 10001 --gid assay --create-home --shell /usr/sbin/nologin assay
 
 COPY --from=builder /opt/venv /opt/venv
 
 WORKDIR /app
-COPY --chown=fmops:fmops app/ ./app/
-COPY --chown=fmops:fmops configs/ ./configs/
-COPY --chown=fmops:fmops pyproject.toml README.md ./
+COPY --chown=assay:assay assay/ ./assay/
+COPY --chown=assay:assay configs/ ./configs/
+COPY --chown=assay:assay pyproject.toml README.md ./
 
 RUN mkdir -p /app/artifacts /app/data /opt/ml/model \
- && chown -R fmops:fmops /app/artifacts /app/data /opt/ml
+ && chown -R assay:assay /app/artifacts /app/data /opt/ml
 
-USER fmops
+USER assay
 EXPOSE 8080
 
 HEALTHCHECK --interval=20s --timeout=5s --start-period=30s --retries=3 \
@@ -59,4 +59,4 @@ HEALTHCHECK --interval=20s --timeout=5s --start-period=30s --retries=3 \
 
 # Port 8080 and the `serve` convention match what SageMaker expects from a
 # bring-your-own inference container.
-CMD ["uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8080", "--workers", "2", "--no-access-log"]
+CMD ["uvicorn", "assay.api.main:app", "--host", "0.0.0.0", "--port", "8080", "--workers", "2", "--no-access-log"]

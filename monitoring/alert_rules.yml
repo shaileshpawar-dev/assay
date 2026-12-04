@@ -8,14 +8,14 @@
 # drift.threshold, llm.daily_cost_budget_usd).
 
 groups:
-  - name: fmops_serving
+  - name: assay_serving
     interval: 30s
     rules:
-      - alert: FMOpsHighErrorRate
+      - alert: AssayHighErrorRate
         expr: |
-          sum(rate(fmops_predictions_total{outcome!="success"}[5m]))
+          sum(rate(assay_predictions_total{outcome!="success"}[5m]))
             /
-          clamp_min(sum(rate(fmops_predictions_total[5m])), 0.001)
+          clamp_min(sum(rate(assay_predictions_total[5m])), 0.001)
             > 0.02
         for: 5m
         labels:
@@ -27,11 +27,11 @@ groups:
             {{ $value | humanizePercentage }} of predictions are failing over the
             last 5 minutes. Check /api/v1/monitoring/service and the API logs.
 
-      - alert: FMOpsHighLatency
+      - alert: AssayHighLatency
         expr: |
           histogram_quantile(
             0.95,
-            sum(rate(fmops_prediction_latency_seconds_bucket[5m])) by (le, model_version)
+            sum(rate(assay_prediction_latency_seconds_bucket[5m])) by (le, model_version)
           ) > 0.25
         for: 10m
         labels:
@@ -43,8 +43,8 @@ groups:
             Model version {{ $labels.model_version }} p95 latency is
             {{ $value }}s. A recent deployment or a cold cache is the usual cause.
 
-      - alert: FMOpsNoTraffic
-        expr: sum(rate(fmops_predictions_total[15m])) == 0
+      - alert: AssayNoTraffic
+        expr: sum(rate(assay_predictions_total[15m])) == 0
         for: 15m
         labels:
           severity: warning
@@ -55,11 +55,11 @@ groups:
             This is expected on an idle development stack, but in production it
             usually means the endpoint is unrouted or upstream traffic stopped.
 
-  - name: fmops_model_quality
+  - name: assay_model_quality
     interval: 60s
     rules:
-      - alert: FMOpsDriftDetected
-        expr: max(fmops_drift_detected) by (model_name) == 1
+      - alert: AssayDriftDetected
+        expr: max(assay_drift_detected) by (model_name) == 1
         for: 5m
         labels:
           severity: warning
@@ -71,8 +71,8 @@ groups:
             trigger will fire on its next evaluation unless suppressed by the
             cooldown. See GET /api/v1/drift/latest.
 
-      - alert: FMOpsSevereDrift
-        expr: max(fmops_drift_score{drift_type="data"}) by (model_name) > 0.4
+      - alert: AssaySevereDrift
+        expr: max(assay_drift_score{drift_type="data"}) by (model_name) > 0.4
         for: 5m
         labels:
           severity: critical
@@ -84,11 +84,11 @@ groups:
             threshold. Predictions should be treated as unreliable until the
             model is retrained.
 
-      - alert: FMOpsLiveQualityDegraded
+      - alert: AssayLiveQualityDegraded
         expr: |
-          fmops_live_model_metric{metric="roc_auc"} > 0
+          assay_live_model_metric{metric="roc_auc"} > 0
           and
-          fmops_live_model_metric{metric="roc_auc"} < 0.70
+          assay_live_model_metric{metric="roc_auc"} < 0.70
         for: 30m
         labels:
           severity: critical
@@ -99,11 +99,11 @@ groups:
             Measured from ground-truth labels, not estimated. Value {{ $value }}.
             This fires the performance retraining trigger.
 
-  - name: fmops_deployment
+  - name: assay_deployment
     interval: 30s
     rules:
-      - alert: FMOpsDeploymentRolledBack
-        expr: increase(fmops_rollbacks_total[10m]) > 0
+      - alert: AssayDeploymentRolledBack
+        expr: increase(assay_rollbacks_total[10m]) > 0
         labels:
           severity: critical
           component: deployment
@@ -113,8 +113,8 @@ groups:
             Reason: {{ $labels.reason }}. The previous model version is serving
             again. Investigate before redeploying.
 
-      - alert: FMOpsDeploymentFailed
-        expr: max(fmops_deployment_state{state="failed"}) by (endpoint) == 1
+      - alert: AssayDeploymentFailed
+        expr: max(assay_deployment_state{state="failed"}) by (endpoint) == 1
         for: 2m
         labels:
           severity: critical
@@ -122,11 +122,11 @@ groups:
         annotations:
           summary: "Deployment on {{ $labels.endpoint }} is in the failed state"
 
-  - name: fmops_llmops
+  - name: assay_llmops
     interval: 60s
     rules:
-      - alert: FMOpsLLMCostBudget
-        expr: increase(fmops_llm_cost_usd_total[24h]) > 25
+      - alert: AssayLLMCostBudget
+        expr: increase(assay_llm_cost_usd_total[24h]) > 25
         labels:
           severity: warning
           component: llmops
@@ -137,11 +137,11 @@ groups:
             Figures are derived from token counts and the configured price
             table; they are estimates, not billing truth.
 
-      - alert: FMOpsLLMErrorRate
+      - alert: AssayLLMErrorRate
         expr: |
-          sum(rate(fmops_llm_requests_total{outcome="error"}[10m]))
+          sum(rate(assay_llm_requests_total{outcome="error"}[10m]))
             /
-          clamp_min(sum(rate(fmops_llm_requests_total[10m])), 0.001)
+          clamp_min(sum(rate(assay_llm_requests_total[10m])), 0.001)
             > 0.10
         for: 10m
         labels:
@@ -153,8 +153,8 @@ groups:
             Usually a provider outage, an expired credential, or rate limiting.
             Check GET /api/v1/llm/providers.
 
-      - alert: FMOpsSafetyFindingsSpike
-        expr: increase(fmops_llm_safety_findings_total{severity="high"}[1h]) > 10
+      - alert: AssaySafetyFindingsSpike
+        expr: increase(assay_llm_safety_findings_total{severity="high"}[1h]) > 10
         labels:
           severity: warning
           component: llmops
@@ -165,11 +165,11 @@ groups:
             probing campaign. Note the screen is heuristic and both over- and
             under-reports; review the traces rather than trusting the count.
 
-  - name: fmops_resources
+  - name: assay_resources
     interval: 30s
     rules:
-      - alert: FMOpsHighMemory
-        expr: fmops_system_memory_percent > 90
+      - alert: AssayHighMemory
+        expr: assay_system_memory_percent > 90
         for: 10m
         labels:
           severity: warning
@@ -177,10 +177,10 @@ groups:
         annotations:
           summary: "Host memory above 90%"
 
-      - alert: FMOpsProcessMemoryGrowth
+      - alert: AssayProcessMemoryGrowth
         expr: |
-          fmops_process_memory_mb
-          - avg_over_time(fmops_process_memory_mb[1h] offset 1h) > 500
+          assay_process_memory_mb
+          - avg_over_time(assay_process_memory_mb[1h] offset 1h) > 500
         for: 30m
         labels:
           severity: warning

@@ -20,10 +20,10 @@ def _frame(n: int, seed: int) -> pd.DataFrame:
 @pytest.fixture
 def two_versions(settings, registry, tmp_path, monkeypatch):
     """An incumbent trained on A and a candidate trained on A + B, registered."""
-    import app.data.versioning as versioning
-    from app.data.contract import contract_for_target
-    from app.schemas.model import TrainingRequest
-    from app.training.train import train_model
+    import assay.data.versioning as versioning
+    from assay.data.contract import contract_for_target
+    from assay.schemas.model import TrainingRequest
+    from assay.training.train import train_model
 
     datasets = versioning.DatasetRegistry(settings)
     datasets.manifest_path = tmp_path / "versions.json"
@@ -52,7 +52,7 @@ def two_versions(settings, registry, tmp_path, monkeypatch):
 def test_the_shared_holdout_excludes_every_row_the_incumbent_trained_on(
     settings, two_versions
 ):
-    from app.training.holdout import _row_keys, shared_holdout, split_for
+    from assay.training.holdout import _row_keys, shared_holdout, split_for
 
     incumbent, candidate = two_versions
     x, y = shared_holdout(candidate, incumbent, settings)
@@ -65,7 +65,7 @@ def test_the_shared_holdout_excludes_every_row_the_incumbent_trained_on(
 
 
 def test_the_comparison_scores_both_models_on_the_same_rows(settings, two_versions):
-    from app.training.holdout import compare_on_shared_holdout
+    from assay.training.holdout import compare_on_shared_holdout
 
     incumbent, candidate = two_versions
     comparison = compare_on_shared_holdout(candidate, incumbent, settings)
@@ -79,7 +79,7 @@ def test_a_forged_recorded_metric_cannot_decide_the_comparison(
     settings, registry, two_versions
 ):
     """Editing the incumbent's recorded score used to flip the verdict."""
-    from app.training.holdout import compare_on_shared_holdout
+    from assay.training.holdout import compare_on_shared_holdout
 
     incumbent, candidate = two_versions
     honest = compare_on_shared_holdout(candidate, incumbent, settings)
@@ -95,7 +95,7 @@ def test_a_forged_recorded_metric_cannot_decide_the_comparison(
 
 
 def test_too_few_shared_rows_falls_back_and_says_so(settings, two_versions, monkeypatch):
-    import app.training.holdout as holdout
+    import assay.training.holdout as holdout
 
     incumbent, candidate = two_versions
     monkeypatch.setattr(holdout, "MIN_SHARED_ROWS", 10**6)
@@ -105,7 +105,7 @@ def test_too_few_shared_rows_falls_back_and_says_so(settings, two_versions, monk
 
 
 def test_no_incumbent_is_its_own_basis(settings, two_versions):
-    from app.training.holdout import compare_on_shared_holdout
+    from assay.training.holdout import compare_on_shared_holdout
 
     _, candidate = two_versions
     comparison = compare_on_shared_holdout(candidate, None, settings)

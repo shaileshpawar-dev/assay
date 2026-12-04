@@ -1,8 +1,8 @@
 ﻿# Demonstration Script for Faculty
 
-This script outlines the exact steps to reproduce both training workflows on the FMOps Platform.
+This script outlines the exact steps to reproduce both training workflows on the Assay platform.
 
-## Demo A: Train Inside FMOps
+## Demo A: Train Inside Assay
 1. Go to the **New ML Project** page.
 2. Under **1. Upload training dataset**, upload `tests/data/loan_default.csv`.
 3. Wait for the dataset to validate and display the profile.

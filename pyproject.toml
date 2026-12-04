@@ -3,13 +3,13 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "fmops-platform"
+name = "assay-ml"
 version = "1.0.0"
-description = "Foundation Model Operations Platform - MLOps and LLMOps lifecycle automation"
+description = "Assay - evidence-bound release control for ML models and LLM prompts"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
-authors = [{ name = "FMOps Platform" }]
+authors = [{ name = "Assay contributors" }]
 keywords = ["mlops", "llmops", "machine-learning", "monitoring", "drift", "sagemaker"]
 classifiers = [
     "Programming Language :: Python :: 3.11",
@@ -74,18 +74,20 @@ dev = [
 ]
 
 all = [
-    "fmops-platform[aws,quality,data,boosting,tuning,llm]",
+    "assay-ml[aws,quality,data,boosting,tuning,llm]",
 ]
 
 [project.scripts]
-fmops = "app.cli:main"
+assay = "assay.cli:main"
+# The pre-rename name, kept for one phase so existing scripts keep working.
+fmops = "assay.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["app*", "pipelines*"]
+include = ["assay*", "pipelines*"]
 
 [tool.setuptools.package-data]
-"app.llmops.prompts" = ["library/*.yaml", "library/**/*.yaml"]
-"app.api" = ["static/*.html"]
+"assay.llmops.prompts" = ["library/*.yaml", "library/**/*.yaml"]
+"assay.api" = ["static/*.html"]
 
 # --------------------------------------------------------------------------- #
 # Lint / format
@@ -121,29 +123,29 @@ ignore = [
 # S608 (SQL injection): these repositories build WHERE/SET clause *fragments*
 # from a closed set of code-defined literals, never from request data. Every
 # value is bound with a `?` placeholder. Verified by reading each call site.
-"app/core/db.py" = ["S608"]
-"app/deployment/base.py" = ["S608"]
-"app/llmops/cost.py" = ["S608"]
-"app/llmops/token_tracking.py" = ["S608"]
-"app/monitoring/inference_log.py" = ["S608", "S311"]
-"app/monitoring/alerts.py" = ["S608"]
-"app/retraining/trigger.py" = ["S608"]
-"app/registry/local.py" = ["S608"]
+"assay/core/db.py" = ["S608"]
+"assay/deployment/base.py" = ["S608"]
+"assay/llmops/cost.py" = ["S608"]
+"assay/llmops/token_tracking.py" = ["S608"]
+"assay/monitoring/inference_log.py" = ["S608", "S311"]
+"assay/monitoring/alerts.py" = ["S608"]
+"assay/retraining/trigger.py" = ["S608"]
+"assay/registry/local.py" = ["S608"]
 # The "0.0.0.0" here is a substring test for a local base URL, not a bind.
-"app/llmops/providers/openai_compatible.py" = ["S104"]
+"assay/llmops/providers/openai_compatible.py" = ["S104"]
 # Tests deliberately poke at internals, use fixed test credentials and assert.
 "tests/**" = ["S105", "S106", "S311", "SIM117"]
 # The synthetic data generator uses numpy RNG for data, not for security.
-"app/data/generator.py" = ["S311"]
+"assay/data/generator.py" = ["S311"]
 # The local deployment provider simulates traffic routing with a PRNG.
-"app/deployment/local_provider.py" = ["S311"]
-"app/llmops/providers/mock.py" = ["S311"]
+"assay/deployment/local_provider.py" = ["S311"]
+"assay/llmops/providers/mock.py" = ["S311"]
 # The sys.path bootstrap must run before the app imports, so those
 # imports are deliberately not at the top of the file.
 "scripts/**" = ["S311", "T201", "E402"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app", "pipelines", "tests"]
+known-first-party = ["assay", "pipelines", "tests"]
 
 [tool.black]
 line-length = 95
@@ -169,8 +171,8 @@ filterwarnings = [
 ]
 
 [tool.coverage.run]
-source = ["app", "pipelines"]
-omit = ["*/__init__.py", "*/aws/*", "app/cli.py"]
+source = ["assay", "pipelines"]
+omit = ["*/__init__.py", "*/aws/*", "assay/cli.py"]
 
 [tool.coverage.report]
 exclude_lines = [

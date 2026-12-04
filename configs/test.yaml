@@ -28,7 +28,7 @@ approval:
 deployment:
   provider: local
   strategy: direct
-  endpoint_name: fmops-test
+  endpoint_name: assay-test
 
 drift:
   enabled: true
@@ -58,7 +58,7 @@ aws:
 tracking:
   backend: local
   registry_backend: local
-  experiment_name: fmops-test
+  experiment_name: assay-test
 
 security:
   auth_backend: none

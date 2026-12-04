@@ -7,10 +7,10 @@ import threading
 
 import pytest
 
-from app.core.config import JobsConfig
-from app.core.db import Database
-from app.jobs.runner import JobContext, JobRunner, handler
-from app.jobs.store import CANCELLED, FAILED, QUEUED, RUNNING, SUCCEEDED, JobStore
+from assay.core.config import JobsConfig
+from assay.core.db import Database
+from assay.jobs.runner import JobContext, JobRunner, handler
+from assay.jobs.store import CANCELLED, FAILED, QUEUED, RUNNING, SUCCEEDED, JobStore
 
 LOST: list[tuple[str, str]] = []
 
@@ -21,7 +21,7 @@ def _lost(job, reason):
 
 @handler("test_ok", on_lost=_lost)
 def _ok(ctx: JobContext):
-    logging.getLogger("app.tests.jobs").info("step.done", extra={"n": ctx.payload.get("n")})
+    logging.getLogger("assay.tests.jobs").info("step.done", extra={"n": ctx.payload.get("n")})
     return {"echo": ctx.payload.get("n")}
 
 
@@ -40,7 +40,7 @@ def _cancel(ctx: JobContext):
 
 @handler("test_chatty", on_lost=_lost)
 def _chatty(ctx: JobContext):
-    log = logging.getLogger("app.tests.jobs")
+    log = logging.getLogger("assay.tests.jobs")
     for i in range(50):
         log.info("line", extra={"i": i})
     return {}

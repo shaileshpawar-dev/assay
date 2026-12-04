@@ -19,9 +19,9 @@ import pandas as pd
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 
-from app.core.config import DataConfig
-from app.core.signature import build_signature
-from app.data.preprocessing import (
+from assay.core.config import DataConfig
+from assay.core.signature import build_signature
+from assay.data.preprocessing import (
     build_feature_pipeline,
     prepare_inference_frame,
     split_features_target,

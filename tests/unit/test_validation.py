@@ -6,14 +6,14 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from app.core.exceptions import DataValidationError
-from app.data.validation import (
+from assay.core.exceptions import DataValidationError
+from assay.data.validation import (
     NativeValidationEngine,
     build_schema,
     validate_dataframe,
     validate_or_raise,
 )
-from app.schemas.common import ValidationSeverity
+from assay.schemas.common import ValidationSeverity
 
 pytestmark = pytest.mark.unit
 
@@ -166,9 +166,9 @@ def test_empty_frame_does_not_crash(settings):
 
 def test_inferred_identifier_permits_repeated_identifiers(settings):
     """An inferred identifier column must not be forced unique when repeated values exist."""
-    from app.automl.profiler import profile_frame
-    from app.data.contract import contract_for_target
-    from app.data.validation import validate_dataset
+    from assay.automl.profiler import profile_frame
+    from assay.data.contract import contract_for_target
+    from assay.data.validation import validate_dataset
 
     # 550 unique IDs across 600 rows: > 50% unique ratio and named sample_id
     ids = list(range(1000, 1550)) + list(range(1000, 1050))
@@ -213,9 +213,9 @@ def test_explicit_reference_contract_enforces_uniqueness(valid_frame, settings):
 
 def test_duplicate_row_fraction_limits_enforced(settings):
     """Verify duplicate row fraction above and below the configured limit."""
-    from app.automl.profiler import profile_frame
-    from app.data.contract import contract_for_target
-    from app.data.validation import NativeValidationEngine, build_schema
+    from assay.automl.profiler import profile_frame
+    from assay.data.contract import contract_for_target
+    from assay.data.validation import NativeValidationEngine, build_schema
 
     # Baseline: 600 rows, 1% limit means <= 6 duplicate rows allowed
     base_rows = pd.DataFrame(

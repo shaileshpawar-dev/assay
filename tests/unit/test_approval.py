@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import pytest
 
-from app.core.exceptions import InvalidStageTransitionError
-from app.registry.base import ALLOWED_TRANSITIONS, assert_transition
-from app.schemas.common import ApprovalDecision, ModelStage
-from app.schemas.model import Metrics
-from app.training.approval import (
+from assay.core.exceptions import InvalidStageTransitionError
+from assay.registry.base import ALLOWED_TRANSITIONS, assert_transition
+from assay.schemas.common import ApprovalDecision, ModelStage
+from assay.schemas.model import Metrics
+from assay.training.approval import (
     compare_to_production,
     evaluate_approval,
     promote_if_eligible,

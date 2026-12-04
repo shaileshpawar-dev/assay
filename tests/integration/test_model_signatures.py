@@ -3,10 +3,10 @@
 import json
 from unittest.mock import MagicMock
 
-from app.api.routes.dashboard import _models_section
-from app.core.signature import ModelSignature
-from app.registry.context import signature_of
-from app.schemas.model import ModelStage, ModelStatus, ModelVersion
+from assay.api.routes.dashboard import _models_section
+from assay.core.signature import ModelSignature
+from assay.registry.context import signature_of
+from assay.schemas.model import ModelStage, ModelStatus, ModelVersion
 
 
 def test_valid_internally_serialized_model_signature():
@@ -158,7 +158,7 @@ def test_dashboard_loading_with_invalid_and_multiple_valid_models(monkeypatch):
     mock_registry.get_serving.side_effect = get_serving_mock
     mock_registry.get_latest.side_effect = get_latest_mock
 
-    monkeypatch.setattr("app.registry.factory.get_registry", lambda: mock_registry)
+    monkeypatch.setattr("assay.registry.factory.get_registry", lambda: mock_registry)
 
     result = _models_section()
     assert result["available"] is True

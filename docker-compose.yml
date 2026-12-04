@@ -1,4 +1,4 @@
-# Local FMOps stack.
+# Local Assay stack.
 #
 #   docker compose up -d          bring up API, MLflow, Prometheus, Grafana, MinIO
 #   docker compose --profile bootstrap up bootstrap   generate data + train + promote
@@ -14,16 +14,16 @@
 #   Grafana          http://localhost:3000   (admin / admin by default)
 #   MinIO console    http://localhost:9001   (S3-compatible, exercises the S3 path)
 
-name: fmops
+name: assay
 
 x-common-env: &common-env
-  FMOPS_ENV: development
-  FMOPS_LOG_FORMAT: json
-  FMOPS_LOG_LEVEL: INFO
-  FMOPS_TRACKING__TRACKING_URI: http://mlflow:5000
-  FMOPS_TRACKING__REGISTRY_BACKEND: mlflow
-  FMOPS_PATHS__ARTIFACTS_DIR: /app/artifacts
-  FMOPS_PATHS__DATA_DIR: /app/data
+  ASSAY_ENV: development
+  ASSAY_LOG_FORMAT: json
+  ASSAY_LOG_LEVEL: INFO
+  ASSAY_TRACKING__TRACKING_URI: http://mlflow:5000
+  ASSAY_TRACKING__REGISTRY_BACKEND: mlflow
+  ASSAY_PATHS__ARTIFACTS_DIR: /app/artifacts
+  ASSAY_PATHS__DATA_DIR: /app/data
   # Secrets are read from the host environment only; never baked into the image.
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
   GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
@@ -36,16 +36,16 @@ services:
     build:
       context: .
       dockerfile: docker/api.Dockerfile
-    image: fmops/api:local
-    container_name: fmops-api
+    image: assay/api:local
+    container_name: assay-api
     environment:
       <<: *common-env
-      FMOPS_SERVER__WORKERS: "2"
+      ASSAY_SERVER__WORKERS: "2"
     ports:
       - "8000:8000"
     volumes:
-      - fmops-artifacts:/app/artifacts
-      - fmops-data:/app/data
+      - assay-artifacts:/app/artifacts
+      - assay-data:/app/data
     depends_on:
       mlflow:
         condition: service_healthy
@@ -66,13 +66,13 @@ services:
     build:
       context: .
       dockerfile: docker/training.Dockerfile
-    image: fmops/training:local
-    container_name: fmops-bootstrap
+    image: assay/training:local
+    container_name: assay-bootstrap
     profiles: ["bootstrap"]
     environment: *common-env
     volumes:
-      - fmops-artifacts:/app/artifacts
-      - fmops-data:/app/data
+      - assay-artifacts:/app/artifacts
+      - assay-data:/app/data
     depends_on:
       mlflow:
         condition: service_healthy
@@ -82,20 +82,20 @@ services:
     # ModuleNotFoundError: No module named 'yaml'.
     entrypoint: ["/bin/bash", "-c"]
     command: >
-      "python -m app.cli data generate &&
+      "python -m assay.cli data generate &&
        python -m pipelines.training_pipeline --promote --report /app/artifacts/reports/bootstrap.json &&
        python -m pipelines.deployment_pipeline --strategy blue_green &&
-       python -m app.cli status"
+       python -m assay.cli status"
 
   # Scheduled retraining check. Kept as a profile so it never runs by accident.
   retrainer:
-    image: fmops/training:local
-    container_name: fmops-retrainer
+    image: assay/training:local
+    container_name: assay-retrainer
     profiles: ["retraining"]
     environment: *common-env
     volumes:
-      - fmops-artifacts:/app/artifacts
-      - fmops-data:/app/data
+      - assay-artifacts:/app/artifacts
+      - assay-data:/app/data
     entrypoint: ["python", "-m", "pipelines.retraining_pipeline"]
     command: ["--report", "/app/artifacts/reports/retraining.json"]
     depends_on:
@@ -103,11 +103,11 @@ services:
 
   mlflow:
     image: ghcr.io/mlflow/mlflow:v2.22.0
-    container_name: fmops-mlflow
+    container_name: assay-mlflow
     ports:
       - "5000:5000"
     volumes:
-      - fmops-mlflow:/mlflow
+      - assay-mlflow:/mlflow
     # SQLite backend store + local artifact root. Production swaps the
     # backend-store-uri for RDS and the artifact root for S3; nothing else
     # about the platform changes.
@@ -127,13 +127,13 @@ services:
 
   prometheus:
     image: prom/prometheus:v3.1.0
-    container_name: fmops-prometheus
+    container_name: assay-prometheus
     ports:
       - "9090:9090"
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./monitoring/alert_rules.yml:/etc/prometheus/alert_rules.yml:ro
-      - fmops-prometheus:/prometheus
+      - assay-prometheus:/prometheus
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--storage.tsdb.path=/prometheus"
@@ -145,7 +145,7 @@ services:
 
   grafana:
     image: grafana/grafana:11.5.1
-    container_name: fmops-grafana
+    container_name: assay-grafana
     ports:
       - "3000:3000"
     environment:
@@ -158,7 +158,7 @@ services:
     volumes:
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
-      - fmops-grafana:/var/lib/grafana
+      - assay-grafana:/var/lib/grafana
     depends_on:
       - prometheus
     restart: unless-stopped
@@ -167,17 +167,17 @@ services:
   # path be exercised locally rather than only asserted about.
   minio:
     image: minio/minio:RELEASE.2025-01-20T14-49-07Z
-    container_name: fmops-minio
+    container_name: assay-minio
     profiles: ["s3"]
     ports:
       - "9000:9000"
       - "9001:9001"
     environment:
-      MINIO_ROOT_USER: ${MINIO_USER:-fmopsadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_PASSWORD:-fmopsadmin123}
+      MINIO_ROOT_USER: ${MINIO_USER:-assayadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_PASSWORD:-assayadmin123}
     command: server /data --console-address ":9001"
     volumes:
-      - fmops-minio:/data
+      - assay-minio:/data
     healthcheck:
       test: ["CMD", "mc", "ready", "local"]
       interval: 15s
@@ -185,9 +185,9 @@ services:
       retries: 5
 
 volumes:
-  fmops-artifacts:
-  fmops-data:
-  fmops-mlflow:
-  fmops-prometheus:
-  fmops-grafana:
-  fmops-minio:
+  assay-artifacts:
+  assay-data:
+  assay-mlflow:
+  assay-prometheus:
+  assay-grafana:
+  assay-minio:

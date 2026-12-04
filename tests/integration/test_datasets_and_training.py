@@ -78,7 +78,7 @@ def test_upload_rejects_unsafe_or_unusable_files(api_client, name, content, reas
 
 
 def test_upload_rejects_a_file_over_the_size_limit(api_client):
-    from app.api.routes.datasets import MAX_UPLOAD_BYTES
+    from assay.api.routes.datasets import MAX_UPLOAD_BYTES
 
     oversized = b"a,b\n" + b"1,2\n" * ((MAX_UPLOAD_BYTES // 4) + 10)
     response = api_client.post(
@@ -95,7 +95,7 @@ def test_a_traversal_filename_cannot_escape_the_data_directory(api_client, valid
     able to choose a path. Asserted on the sanitiser directly as well, because
     a 201 alone would not prove where the file landed.
     """
-    from app.api.routes.datasets import _safe_stem
+    from assay.api.routes.datasets import _safe_stem
 
     for hostile in ("../../../etc/passwd.csv", r"C:\windows\system32\evil.csv", "....//x.csv"):
         stem = _safe_stem(hostile)
@@ -226,7 +226,7 @@ def test_training_request_does_not_accept_arbitrary_parameters(api_client):
 
 def test_orphaned_runs_are_reconciled_not_left_running(api_client):
     """A run the process was executing when it died must not look alive."""
-    from app.training.jobs import RUNNING, get_training_run_store
+    from assay.training.jobs import RUNNING, get_training_run_store
 
     store = get_training_run_store()
     run = store.create(

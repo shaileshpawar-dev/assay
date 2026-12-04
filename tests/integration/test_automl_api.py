@@ -81,7 +81,7 @@ def test_run_refuses_an_unsupported_problem_type_with_a_reason(api_client, valid
 
 
 def test_run_refuses_an_algorithm_the_environment_cannot_build(api_client, valid_frame):
-    from app.training.model_factory import available_algorithms
+    from assay.training.model_factory import available_algorithms
 
     missing = [k for k, v in available_algorithms().items() if not v]
     if not missing:
@@ -221,7 +221,7 @@ def test_runs_listing_omits_the_bulky_profile(api_client, valid_frame):
 
 
 def test_orphaned_automl_runs_are_reconciled(api_client):
-    from app.automl.runner import get_automl_store
+    from assay.automl.runner import get_automl_store
 
     store = get_automl_store()
     run_id = store.create(

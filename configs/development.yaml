@@ -39,7 +39,7 @@ approval:
 deployment:
   provider: local
   strategy: blue_green
-  endpoint_name: fmops-loan-default
+  endpoint_name: assay-loan-default
   auto_rollback: true
 
 drift:
@@ -76,7 +76,7 @@ aws:
 tracking:
   backend: mlflow
   registry_backend: local
-  experiment_name: fmops-loan-default
+  experiment_name: assay-loan-default
 
 security:
   auth_backend: none

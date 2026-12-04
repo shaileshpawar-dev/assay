@@ -2,7 +2,7 @@
 
 Isolation strategy: every test session runs against a temporary artifacts/data
 tree and a fresh SQLite database, so tests never see or mutate a developer's
-real registry. ``FMOPS_ENV=test`` selects ``configs/test.yaml`` (small datasets,
+real registry. ``ASSAY_ENV=test`` selects ``configs/test.yaml`` (small datasets,
 no tuning, permissive gates) which keeps the suite fast.
 """
 
@@ -16,32 +16,32 @@ from pathlib import Path
 
 import pytest
 
-# Must be set before app.core.config is imported anywhere.
-os.environ.setdefault("FMOPS_ENV", "test")
-os.environ.setdefault("FMOPS_LOG_LEVEL", "WARNING")
-os.environ.setdefault("FMOPS_LOG_FORMAT", "console")
-os.environ.setdefault("FMOPS_ENV_FILE", "")
+# Must be set before assay.core.config is imported anywhere.
+os.environ.setdefault("ASSAY_ENV", "test")
+os.environ.setdefault("ASSAY_LOG_LEVEL", "WARNING")
+os.environ.setdefault("ASSAY_LOG_FORMAT", "console")
+os.environ.setdefault("ASSAY_ENV_FILE", "")
 
 
 @pytest.fixture(scope="session")
 def workspace() -> Iterator[Path]:
     """A throwaway artifacts/data tree for the whole session."""
-    root = Path(tempfile.mkdtemp(prefix="fmops-test-"))
+    root = Path(tempfile.mkdtemp(prefix="assay-test-"))
     (root / "data" / "raw").mkdir(parents=True, exist_ok=True)
     (root / "data" / "processed").mkdir(parents=True, exist_ok=True)
     (root / "data" / "sample").mkdir(parents=True, exist_ok=True)
     (root / "data" / "reference").mkdir(parents=True, exist_ok=True)
     (root / "artifacts").mkdir(parents=True, exist_ok=True)
 
-    os.environ["FMOPS_PATHS__DATA_DIR"] = str(root / "data")
-    os.environ["FMOPS_PATHS__RAW_DIR"] = str(root / "data" / "raw")
-    os.environ["FMOPS_PATHS__PROCESSED_DIR"] = str(root / "data" / "processed")
-    os.environ["FMOPS_PATHS__SAMPLE_DIR"] = str(root / "data" / "sample")
-    os.environ["FMOPS_PATHS__REFERENCE_DIR"] = str(root / "data" / "reference")
-    os.environ["FMOPS_PATHS__ARTIFACTS_DIR"] = str(root / "artifacts")
-    os.environ["FMOPS_PATHS__MODELS_DIR"] = str(root / "artifacts" / "models")
-    os.environ["FMOPS_PATHS__REPORTS_DIR"] = str(root / "artifacts" / "reports")
-    os.environ["FMOPS_PATHS__STATE_DIR"] = str(root / "artifacts" / "state")
+    os.environ["ASSAY_PATHS__DATA_DIR"] = str(root / "data")
+    os.environ["ASSAY_PATHS__RAW_DIR"] = str(root / "data" / "raw")
+    os.environ["ASSAY_PATHS__PROCESSED_DIR"] = str(root / "data" / "processed")
+    os.environ["ASSAY_PATHS__SAMPLE_DIR"] = str(root / "data" / "sample")
+    os.environ["ASSAY_PATHS__REFERENCE_DIR"] = str(root / "data" / "reference")
+    os.environ["ASSAY_PATHS__ARTIFACTS_DIR"] = str(root / "artifacts")
+    os.environ["ASSAY_PATHS__MODELS_DIR"] = str(root / "artifacts" / "models")
+    os.environ["ASSAY_PATHS__REPORTS_DIR"] = str(root / "artifacts" / "reports")
+    os.environ["ASSAY_PATHS__STATE_DIR"] = str(root / "artifacts" / "state")
 
     yield root
 
@@ -50,7 +50,7 @@ def workspace() -> Iterator[Path]:
 
 @pytest.fixture(scope="session")
 def settings(workspace: Path):
-    from app.core.config import reload_settings
+    from assay.core.config import reload_settings
 
     resolved = reload_settings()
     resolved.paths.ensure()
@@ -60,7 +60,7 @@ def settings(workspace: Path):
 @pytest.fixture
 def db(settings, tmp_path):
     """A fresh database per test, installed as the process-wide instance."""
-    from app.core.db import Database, set_database
+    from assay.core.db import Database, set_database
 
     database = Database(tmp_path / "test.db")
     set_database(database)
@@ -72,21 +72,21 @@ def db(settings, tmp_path):
 @pytest.fixture
 def clean_singletons(db):
     """Reset every module-level singleton so tests do not leak state."""
-    import app.api.serving as serving
-    import app.deployment.base as deployment_base
-    import app.deployment.local_provider as local_provider
-    import app.deployment.manager as manager_module
-    import app.deployment.model_cache as model_cache
-    import app.llmops.client as llm_client
-    import app.llmops.cost as llm_cost
-    import app.llmops.prompts.registry as prompt_registry
-    import app.llmops.token_tracking as token_tracking
-    import app.monitoring.alerts as alerts
-    import app.monitoring.inference_log as inference_log
-    import app.monitoring.service as monitoring_service
-    import app.registry.factory as registry_factory
-    import app.retraining.trigger as retraining_trigger
-    from app.monitoring.metrics import reset_metrics
+    import assay.api.serving as serving
+    import assay.deployment.base as deployment_base
+    import assay.deployment.local_provider as local_provider
+    import assay.deployment.manager as manager_module
+    import assay.deployment.model_cache as model_cache
+    import assay.llmops.client as llm_client
+    import assay.llmops.cost as llm_cost
+    import assay.llmops.prompts.registry as prompt_registry
+    import assay.llmops.token_tracking as token_tracking
+    import assay.monitoring.alerts as alerts
+    import assay.monitoring.inference_log as inference_log
+    import assay.monitoring.service as monitoring_service
+    import assay.registry.factory as registry_factory
+    import assay.retraining.trigger as retraining_trigger
+    from assay.monitoring.metrics import reset_metrics
 
     modules = [
         (deployment_base, "_STORE"),
@@ -115,7 +115,7 @@ def clean_singletons(db):
 
 @pytest.fixture
 def registry(clean_singletons, db):
-    from app.registry.local import LocalModelRegistry
+    from assay.registry.local import LocalModelRegistry
 
     return LocalModelRegistry(db)
 
@@ -125,21 +125,21 @@ def registry(clean_singletons, db):
 # --------------------------------------------------------------------------- #
 @pytest.fixture(scope="session")
 def valid_frame(settings):
-    from app.data.generator import GenerationSpec, generate_dataset
+    from assay.data.generator import GenerationSpec, generate_dataset
 
     return generate_dataset(GenerationSpec(n_rows=1200, seed=7))
 
 
 @pytest.fixture(scope="session")
 def invalid_frame(settings):
-    from app.data.generator import build_invalid_dataset
+    from assay.data.generator import build_invalid_dataset
 
     return build_invalid_dataset(n_rows=600, seed=11)
 
 
 @pytest.fixture(scope="session")
 def drifted_frame(settings):
-    from app.data.generator import build_production_dataset
+    from assay.data.generator import build_production_dataset
 
     return build_production_dataset(n_rows=800, drift="severe", seed=33)
 
@@ -147,7 +147,7 @@ def drifted_frame(settings):
 @pytest.fixture
 def registered_dataset(settings, valid_frame, tmp_path):
     """A dataset file registered in a per-test dataset registry."""
-    from app.data.versioning import DatasetRegistry
+    from assay.data.versioning import DatasetRegistry
 
     path = tmp_path / "train.csv"
     valid_frame.to_csv(path, index=False)
@@ -163,8 +163,8 @@ def trained_pipeline(settings, valid_frame):
     """A fitted pipeline plus its held-out split. Session-cheap at 1200 rows."""
     from sklearn.model_selection import train_test_split
 
-    from app.data.preprocessing import split_features_target
-    from app.training.train import build_pipeline
+    from assay.data.preprocessing import split_features_target
+    from assay.training.train import build_pipeline
 
     features, target = split_features_target(valid_frame, settings.data)
     x_train, x_test, y_train, y_test = train_test_split(
@@ -182,7 +182,7 @@ def trained_pipeline(settings, valid_frame):
 def api_client(clean_singletons, settings):
     from fastapi.testclient import TestClient
 
-    from app.api.main import create_app
+    from assay.api.main import create_app
 
     with TestClient(create_app(settings)) as client:
         yield client

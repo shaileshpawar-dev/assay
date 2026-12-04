@@ -14,7 +14,7 @@ Binary classification of consumer loan applications: will this borrower default?
 - **~18% positive rate** — realistic imbalance for an unsecured loan book.
 - **Held-out ROC-AUC ≈ 0.88, F1 ≈ 0.63** at the selected threshold.
 
-The data is generated deterministically by `app/data/generator.py`, with
+The data is generated deterministically by `assay/data/generator.py`, with
 correlated features (credit score depends on late payments and utilisation;
 income depends on age and tenure; loan size depends on income) and a target
 driven by a logistic function of those features. No network access, fully
@@ -40,8 +40,8 @@ than an unverified claim.
 
 ```bash
 make dvc-init        # optional
-fmops data generate
-fmops data versions
+assay data generate
+assay data versions
 ```
 
 Loading a version verifies its hash first: if the file on disk changed since
@@ -66,18 +66,18 @@ Two design decisions worth knowing:
   which is noise. Range and value-set checks already cover those columns.
 
 ```bash
-fmops data validate            # exit 0 = passed, 1 = failed
-fmops data validate --json     # the full report
+assay data validate            # exit 0 = passed, 1 = failed
+assay data validate --json     # the full report
 ```
 
-`app/data/validation.py` implements the native engine; a Great Expectations
+`assay/data/validation.py` implements the native engine; a Great Expectations
 adapter produces the identical `ValidationReport` when the `[quality]` extra is
 installed.
 
 ## Training
 
 ```bash
-fmops train --tune
+assay train --tune
 make train
 python -m pipelines.training_pipeline --promote --report run.json
 ```
@@ -166,7 +166,7 @@ the built-in `stage` field — so `models:/name@production` still resolves for
 anyone loading through MLflow directly.
 
 ```bash
-fmops models
+assay models
 curl localhost:8000/api/v1/models/loan_default_classifier/versions
 curl localhost:8000/api/v1/models/loan_default_classifier/history
 ```
@@ -276,7 +276,7 @@ the logic trivially testable and lets the API answer "would this fire, and why?"
 with no side effects:
 
 ```bash
-fmops retrain --check-only
+assay retrain --check-only
 curl localhost:8000/api/v1/retraining/trigger/evaluate
 ```
 
@@ -297,19 +297,19 @@ alerts, because most of them are the system working correctly.
 ## The commands
 
 ```bash
-fmops data generate            # deterministic sample datasets, registered
-fmops data validate            # the validation gate
-fmops data versions            # dataset lineage + DVC status
-fmops train --tune             # full training pipeline
-fmops promote --version 3      # approval gate + promotion
-fmops models                   # the registry
-fmops deploy --strategy canary
-fmops simulate --rows 500 --label-fraction 0.3
-fmops drift scan
-fmops retrain --check-only
-fmops retrain
-fmops rollback
-fmops status
+assay data generate            # deterministic sample datasets, registered
+assay data validate            # the validation gate
+assay data versions            # dataset lineage + DVC status
+assay train --tune             # full training pipeline
+assay promote --version 3      # approval gate + promotion
+assay models                   # the registry
+assay deploy --strategy canary
+assay simulate --rows 500 --label-fraction 0.3
+assay drift scan
+assay retrain --check-only
+assay retrain
+assay rollback
+assay status
 ```
 
 ## Known limitations

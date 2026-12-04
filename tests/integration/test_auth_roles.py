@@ -11,8 +11,8 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
-from app.api.security import ApiKeyBackend, required_role
-from app.core.config import ApiKey, SecurityConfig
+from assay.api.security import ApiKeyBackend, required_role
+from assay.core.config import ApiKey, SecurityConfig
 
 KEYS = {
     "viewer": "viewer-key-0001",
@@ -22,7 +22,7 @@ KEYS = {
 
 
 def _client(settings, anonymous_read: bool = True) -> TestClient:
-    from app.api.main import create_app
+    from assay.api.main import create_app
 
     security = settings.security.model_copy(
         update={
@@ -109,14 +109,18 @@ def test_engineers_and_approvers_can_write(secured, role):
 # Governance decisions
 # --------------------------------------------------------------------------- #
 def test_an_engineer_cannot_approve(secured):
-    response = secured.post(APPROVE, json={"target_stage": "Staging"}, headers=_key("engineer"))
+    response = secured.post(
+        APPROVE, json={"target_stage": "Staging"}, headers=_key("engineer")
+    )
     assert response.status_code == 403
     assert "approver role" in response.json()["error"]["message"]
 
 
 def test_an_approver_reaches_the_decision(secured):
     # Past authorization, the handler answers for the missing model itself.
-    response = secured.post(APPROVE, json={"target_stage": "Staging"}, headers=_key("approver"))
+    response = secured.post(
+        APPROVE, json={"target_stage": "Staging"}, headers=_key("approver")
+    )
     assert response.status_code not in (401, 403), response.text
 
 
@@ -143,7 +147,12 @@ def test_required_role_per_route(method, path, role):
 def test_the_audit_actor_is_the_key_name_never_the_key():
     backend = ApiKeyBackend([ApiKey(key="secret-value-9", role="engineer", name="ci-bot")])
     request = Request(
-        {"type": "http", "method": "GET", "path": "/", "headers": [(b"x-api-key", b"secret-value-9")]}
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/",
+            "headers": [(b"x-api-key", b"secret-value-9")],
+        }
     )
     principal = backend.authenticate(request)
     assert principal.subject == "ci-bot" and principal.role == "engineer"

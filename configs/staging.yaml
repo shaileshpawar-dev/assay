@@ -29,7 +29,7 @@ approval:
 deployment:
   provider: sagemaker
   strategy: canary
-  endpoint_name: fmops-loan-default-staging
+  endpoint_name: assay-loan-default-staging
   canary_steps: [25, 50, 100]
   canary_step_seconds: 30
   auto_rollback: true
@@ -44,7 +44,7 @@ drift:
 monitoring:
   metrics_enabled: true
   cloudwatch_enabled: true
-  cloudwatch_namespace: FMOps/Staging
+  cloudwatch_namespace: Assay/Staging
   latency_slo_ms: 200.0
   error_rate_slo: 0.02
 
@@ -67,12 +67,12 @@ llm:
 aws:
   enabled: true
   region: us-east-1
-  s3_prefix: fmops/staging
+  s3_prefix: assay/staging
 
 tracking:
   backend: mlflow
   registry_backend: mlflow
-  experiment_name: fmops-loan-default-staging
+  experiment_name: assay-loan-default-staging
 
 security:
   auth_backend: api_key

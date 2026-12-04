@@ -11,21 +11,21 @@ from typing import Any
 
 import pytest
 
-from app.core.exceptions import DeploymentError, RollbackError
-from app.deployment.base import DeploymentProvider, DeploymentStore
-from app.deployment.blue_green import BlueGreenStrategy
-from app.deployment.canary import CanaryStrategy
-from app.deployment.direct import DirectStrategy
-from app.deployment.rollback import RollbackManager
-from app.deployment.shadow import ShadowStrategy
-from app.deployment.strategy import StrategyContext
-from app.schemas.common import (
+from assay.core.exceptions import DeploymentError, RollbackError
+from assay.deployment.base import DeploymentProvider, DeploymentStore
+from assay.deployment.blue_green import BlueGreenStrategy
+from assay.deployment.canary import CanaryStrategy
+from assay.deployment.direct import DirectStrategy
+from assay.deployment.rollback import RollbackManager
+from assay.deployment.shadow import ShadowStrategy
+from assay.deployment.strategy import StrategyContext
+from assay.schemas.common import (
     DeploymentState,
     DeploymentStrategy,
     HealthStatus,
     ModelStage,
 )
-from app.schemas.deployment import EndpointHealth, TrafficSplit
+from assay.schemas.deployment import EndpointHealth, TrafficSplit
 
 pytestmark = pytest.mark.unit
 
