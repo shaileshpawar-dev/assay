@@ -62,6 +62,7 @@ tracking:
 
 security:
   auth_backend: none
+  allow_model_upload: true
 
 # Execute jobs in the calling thread: deterministic API tests.
 jobs:

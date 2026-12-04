@@ -610,7 +610,8 @@ function followInto(job, onDone){
 }
 
 function wireModelActions(){
-  document.querySelectorAll('[data-act="upload-model"]').forEach(b => b.onclick = () => {
+  document.querySelectorAll('[data-act="upload-model"]').forEach(b => b.onclick = async () => {
+    const needsKey = await authRequired();
     const m = document.createElement("div");
     m.className = "modal";
     m.innerHTML = `<div class="box" role="dialog" aria-modal="true" aria-labelledby="uplT">
@@ -633,8 +634,12 @@ function wireModelActions(){
         <label style="font-size:11.5px;color:var(--ink-3);display:block;margin-bottom:4px">Input Signature (JSON)</label>
         <textarea id="up_sig" style="width:100%;height:40px;margin-bottom:12px;font-family:monospace;font-size:11px" placeholder="{}">{"inputs": [{"name": "f1", "type": "double"}, {"name": "f2", "type": "double"}, {"name": "f3", "type": "double"}]}</textarea>
 
-        <label style="font-size:11.5px;color:var(--ink-3);display:block;margin-bottom:4px">Authorization Token (optional; required in production unless public upload is enabled)</label>
-        <input type="password" id="up_token" placeholder="Optional authorization / demo token" autocomplete="off" style="margin-bottom:12px;width:100%">
+        ${needsKey && !MEMORY_KEY ? `<label for="up_key" style="font-size:11.5px;color:var(--ink-3);display:block;margin-bottom:4px">API key (X-API-Key)</label>
+        <input type="password" id="up_key" placeholder="required for write actions" autocomplete="off" style="margin-bottom:12px;width:100%">`
+          : needsKey ? `<p class="dim" style="font-size:11.5px;margin:0 0 12px">Using the API key kept in this tab's memory.</p>` : ""}
+
+        <label style="font-size:11.5px;color:var(--ink-3);display:block;margin-bottom:4px">Upload token (only where the server disables uploads)</label>
+        <input type="password" id="up_token" placeholder="Optional upload token" autocomplete="off" style="margin-bottom:12px;width:100%">
 
         <div id="up_err" style="color:var(--bad);font-size:12.5px;margin-bottom:12px;display:none"></div>
 
@@ -662,6 +667,8 @@ function wireModelActions(){
       const rawMetrics = $("#up_metrics", m).value.trim();
       const rawSig = $("#up_sig", m).value.trim();
       const tokenVal = ($("#up_token", m) && $("#up_token", m).value.trim()) || "";
+      const apiKey = needsKey ? (MEMORY_KEY || ($("#up_key", m) && $("#up_key", m).value.trim()) || "") : "";
+      if(needsKey && !apiKey){ err.textContent = "An API key is required to upload."; err.style.display = "block"; return; }
 
       let compactMetrics = "";
       if(rawMetrics){
@@ -706,6 +713,9 @@ function wireModelActions(){
         }
         if(tokenVal){
           reqHeaders["X-Upload-Token"] = tokenVal;
+        }
+        if(apiKey){
+          reqHeaders["X-API-Key"] = apiKey;
         }
         const res = await fetch(`/api/v1/models/${encodeURIComponent(name)}/upload`, {
           method: "POST",

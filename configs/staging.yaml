@@ -76,7 +76,8 @@ tracking:
 
 security:
   auth_backend: api_key
-  require_auth_for_writes: true
+  anonymous_read: true
+  allow_model_upload: false
   audit_log_enabled: true
   cors_allow_origins: ["https://staging.internal.example"]
 

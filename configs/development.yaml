@@ -80,6 +80,7 @@ tracking:
 
 security:
   auth_backend: none
+  allow_model_upload: true         # local only; the image defaults to the production profile
   audit_log_enabled: true
   cors_allow_origins: ["*"]
 

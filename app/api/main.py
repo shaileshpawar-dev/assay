@@ -35,7 +35,7 @@ from app.api.routes import (
 from app.api.security import AuthMiddlewareState
 from app.core.config import Settings, get_settings
 from app.core.db import get_database
-from app.core.exceptions import AuthenticationError
+from app.core.exceptions import AuthenticationError, AuthorizationError
 from app.core.logging import (
     bind_context,
     clear_context,
@@ -275,10 +275,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         try:
             principal = auth_state.authenticate(request)
-        except AuthenticationError as exc:
+        except (AuthenticationError, AuthorizationError) as exc:
             logger.warning(
-                "api.unauthenticated",
-                extra={"path": request.url.path, "method": request.method},
+                "api.auth_refused",
+                extra={
+                    "path": request.url.path,
+                    "method": request.method,
+                    "status": exc.http_status,
+                    "code": exc.code,
+                },
             )
             clear_context()
             return JSONResponse(

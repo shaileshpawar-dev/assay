@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, SecretStr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -332,13 +332,48 @@ class TrackingConfig(BaseModel):
     registered_model_name: str = "loan_default_classifier"
 
 
+Role = Literal["viewer", "engineer", "approver"]
+
+
+class ApiKey(BaseModel):
+    """One shared-secret key and what it may do.
+
+    Keys arrive only through the environment (``FMOPS_SECURITY__API_KEYS`` as a
+    JSON list), never through YAML or git.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: SecretStr
+    role: Role = "engineer"
+    # Recorded as the actor in the audit log; the key itself never is.
+    name: str = ""
+
+
 class SecurityConfig(BaseModel):
+    auth_backend: Literal["none", "api_key"] = "none"
+    api_keys: list[ApiKey] = Field(default_factory=list)
+    api_key_header: str = "X-API-Key"
+    # Reads without a key. The console and the public demo depend on it; writes
+    # always need a key when auth_backend is api_key.
+    anonymous_read: bool = True
     audit_log_enabled: bool = True
     cors_allow_origins: list[str] = Field(default_factory=lambda: ["*"])
     max_request_bytes: int = 2_000_000
     max_batch_rows: int = 1000
-    allow_model_upload: bool = True
+    # Loading an uploaded pickle runs arbitrary code, so uploads are off unless
+    # a profile turns them on or the caller presents the upload token.
+    allow_model_upload: bool = False
     model_upload_token: str | None = None
+
+    @field_validator("api_keys", mode="before")
+    @classmethod
+    def _plain_keys_are_approvers(cls, value: Any) -> Any:
+        """A bare string is a key with every permission -- what a key meant
+        before roles existed -- so older deployments keep working."""
+        if isinstance(value, list):
+            return [{"key": v, "role": "approver"} if isinstance(v, str) else v for v in value]
+        return value
 
 
 class ServerConfig(BaseModel):
@@ -518,10 +553,13 @@ class Settings(BaseSettings):
                 data[key] = "***redacted***"
         if data.get("alerts", {}).get("webhook_url"):
             data["alerts"]["webhook_url"] = "***redacted***"
-        if data.get("security", {}).get("model_upload_token"):
-            data["security"][
-                "model_upload_token"
-            ] = "***redacted***"  # noqa: S105 - placeholder
+        security = data.get("security", {})
+        if security.get("model_upload_token"):
+            security["model_upload_token"] = "***redacted***"  # noqa: S105 - placeholder
+        security["api_keys"] = [
+            {"name": k.get("name", ""), "role": k.get("role"), "key": "***redacted***"}
+            for k in security.get("api_keys", [])
+        ]
         return data
 
 

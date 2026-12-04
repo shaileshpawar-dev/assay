@@ -1,0 +1,174 @@
+"""Role-based access: who may read, who may write, who may decide.
+
+Three roles -- viewer, engineer, approver -- and one rule each: reads need a
+viewer (or nobody, when anonymous reads are on), writes need an engineer, and
+the decisions that put a model in front of users need an approver.
+"""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.requests import Request
+
+from app.api.security import ApiKeyBackend, required_role
+from app.core.config import ApiKey, SecurityConfig
+
+KEYS = {
+    "viewer": "viewer-key-0001",
+    "engineer": "engineer-key-0002",
+    "approver": "approver-key-0003",
+}
+
+
+def _client(settings, anonymous_read: bool = True) -> TestClient:
+    from app.api.main import create_app
+
+    security = settings.security.model_copy(
+        update={
+            "auth_backend": "api_key",
+            "anonymous_read": anonymous_read,
+            "api_keys": [
+                ApiKey(key=key, role=role, name=f"{role}-bot") for role, key in KEYS.items()
+            ],
+        }
+    )
+    return TestClient(create_app(settings.model_copy(update={"security": security})))
+
+
+def _key(role: str) -> dict[str, str]:
+    return {"X-API-Key": KEYS[role]}
+
+
+APPROVE = "/api/v1/models/no_such_model/versions/1/approve"
+WRITE = "/api/v1/alerts/acknowledge-all"
+
+
+@pytest.fixture
+def secured(clean_singletons, settings):
+    with _client(settings) as client:
+        yield client
+
+
+@pytest.fixture
+def locked(clean_singletons, settings):
+    with _client(settings, anonymous_read=False) as client:
+        yield client
+
+
+# --------------------------------------------------------------------------- #
+# Reads
+# --------------------------------------------------------------------------- #
+def test_anonymous_reads_are_allowed_when_configured(secured):
+    assert secured.get("/api/v1/models").status_code == 200
+
+
+def test_anonymous_reads_are_refused_when_locked(locked):
+    response = locked.get("/api/v1/models")
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "authentication_failed"
+    assert locked.get("/api/v1/models", headers=_key("viewer")).status_code == 200
+
+
+def test_public_paths_stay_open_when_locked(locked):
+    for path in ("/health/live", "/dashboard", "/openapi.json"):
+        assert locked.get(path).status_code == 200, path
+
+
+def test_an_invalid_key_is_refused_even_for_reads(secured):
+    response = secured.get("/api/v1/models", headers={"X-API-Key": "not-a-key"})
+    assert response.status_code == 401
+
+
+def test_a_non_ascii_key_is_refused_not_crashed(secured):
+    response = secured.get("/api/v1/models", headers={"X-API-Key": "clé".encode()})
+    assert response.status_code == 401
+
+
+# --------------------------------------------------------------------------- #
+# Writes
+# --------------------------------------------------------------------------- #
+def test_a_write_without_a_key_is_refused(secured):
+    response = secured.post(WRITE)
+    assert response.status_code == 401
+    assert "X-API-Key" in response.json()["error"]["message"]
+
+
+def test_a_viewer_cannot_write(secured):
+    response = secured.post(WRITE, headers=_key("viewer"))
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "authorization_failed"
+
+
+@pytest.mark.parametrize("role", ["engineer", "approver"])
+def test_engineers_and_approvers_can_write(secured, role):
+    assert secured.post(WRITE, headers=_key(role)).status_code == 200
+
+
+# --------------------------------------------------------------------------- #
+# Governance decisions
+# --------------------------------------------------------------------------- #
+def test_an_engineer_cannot_approve(secured):
+    response = secured.post(APPROVE, json={"target_stage": "Staging"}, headers=_key("engineer"))
+    assert response.status_code == 403
+    assert "approver role" in response.json()["error"]["message"]
+
+
+def test_an_approver_reaches_the_decision(secured):
+    # Past authorization, the handler answers for the missing model itself.
+    response = secured.post(APPROVE, json={"target_stage": "Staging"}, headers=_key("approver"))
+    assert response.status_code not in (401, 403), response.text
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "role"),
+    [
+        ("GET", "/api/v1/models", "viewer"),
+        ("POST", "/api/v1/predict", "engineer"),
+        ("POST", "/api/v1/deployments/rollback", "engineer"),
+        ("POST", "/api/v1/models/m/versions/3/approve", "approver"),
+        ("POST", "/api/v1/models/m/versions/3/reject", "approver"),
+        ("POST", "/api/v1/models/m/versions/3/stage", "approver"),
+        ("GET", "/health/live", None),
+        ("GET", "/static/js/core.js", None),
+    ],
+)
+def test_required_role_per_route(method, path, role):
+    assert required_role(method, path) == role
+
+
+# --------------------------------------------------------------------------- #
+# Identity and secrecy
+# --------------------------------------------------------------------------- #
+def test_the_audit_actor_is_the_key_name_never_the_key():
+    backend = ApiKeyBackend([ApiKey(key="secret-value-9", role="engineer", name="ci-bot")])
+    request = Request(
+        {"type": "http", "method": "GET", "path": "/", "headers": [(b"x-api-key", b"secret-value-9")]}
+    )
+    principal = backend.authenticate(request)
+    assert principal.subject == "ci-bot" and principal.role == "engineer"
+
+    unnamed = ApiKeyBackend([ApiKey(key="secret-value-9")]).authenticate(request)
+    assert unnamed.subject.startswith("key:") and "secret-value-9" not in unnamed.subject
+
+
+def test_plain_string_keys_keep_full_permissions():
+    security = SecurityConfig(auth_backend="api_key", api_keys=["older-key"])
+    assert security.api_keys[0].role == "approver"
+
+
+def test_the_config_endpoint_never_returns_a_key(secured):
+    body = secured.get("/api/v1/config").json()
+    assert body["security"]["auth_backend"] in ("api_key", "none")
+    for value in KEYS.values():
+        assert value not in secured.get("/api/v1/config").text
+
+
+def test_settings_redaction_hides_every_key(settings):
+    security = settings.security.model_copy(
+        update={"api_keys": [ApiKey(key="top-secret-1", role="approver", name="ops")]}
+    )
+    redacted = settings.model_copy(update={"security": security}).redacted()
+    assert redacted["security"]["api_keys"] == [
+        {"name": "ops", "role": "approver", "key": "***redacted***"}
+    ]
