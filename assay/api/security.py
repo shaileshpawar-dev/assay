@@ -32,8 +32,9 @@ from __future__ import annotations
 
 import re
 import secrets
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 from fastapi import Request
 
@@ -67,7 +68,11 @@ PUBLIC_PATHS = frozenset(
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 # Governance decisions need an approver; every other write needs an engineer.
-APPROVER_PATHS = (re.compile(r"^/api/v1/models/[^/]+/versions/[^/]+/(approve|reject|stage)$"),)
+# Matched at the end of the path, so neither a leftover prefix nor a trailing
+# slash can make an approval look like an ordinary write.
+APPROVER_PATHS = (
+    re.compile(r"/api/v1/models/[^/]+/versions/[^/]+/(approve|reject|stage)/?$"),
+)
 
 
 @dataclass(frozen=True)
@@ -166,13 +171,27 @@ def build_auth_backend(settings: Settings | None = None) -> NoAuthBackend | ApiK
     return NoAuthBackend()
 
 
+def route_path(scope: Mapping[str, Any]) -> str:
+    """The path the router matches: the request path without its mount prefix.
+
+    ``uvicorn --root-path /x`` puts the prefix in both ``root_path`` and
+    ``path``, and the router strips it before matching. Authorization strips it
+    the same way, so it judges the route that will actually run.
+    """
+    path: str = scope["path"]
+    root: str = scope.get("root_path", "")
+    if root and path.startswith(root) and (len(path) == len(root) or path[len(root)] == "/"):
+        return path[len(root) :] or "/"
+    return path
+
+
 def required_role(method: str, path: str) -> str | None:
     """The least role a request needs, or None when the path is public."""
     if path in PUBLIC_PATHS or path.startswith("/static"):
         return None
     if method.upper() in READ_METHODS:
         return "viewer"
-    if any(pattern.match(path) for pattern in APPROVER_PATHS):
+    if any(pattern.search(path) for pattern in APPROVER_PATHS):
         return "approver"
     return "engineer"
 
@@ -197,7 +216,7 @@ class AuthMiddlewareState:
     def authenticate(self, request: Request) -> Principal:
         """The caller's principal, or an error the middleware turns into 401/403."""
         principal = self.backend.authenticate(request)
-        needed = required_role(request.method, request.url.path)
+        needed = required_role(request.method, route_path(request.scope))
         if needed is None or self.backend.name == "none":
             return principal
         if principal.is_anonymous:

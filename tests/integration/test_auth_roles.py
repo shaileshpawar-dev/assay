@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
-from assay.api.security import ApiKeyBackend, required_role
+from assay.api.security import ApiKeyBackend, required_role, route_path
 from assay.core.config import ApiKey, SecurityConfig
 
 KEYS = {
@@ -21,7 +21,7 @@ KEYS = {
 }
 
 
-def _client(settings, anonymous_read: bool = True) -> TestClient:
+def _client(settings, anonymous_read: bool = True, root_path: str = "") -> TestClient:
     from assay.api.main import create_app
 
     security = settings.security.model_copy(
@@ -33,7 +33,8 @@ def _client(settings, anonymous_read: bool = True) -> TestClient:
             ],
         }
     )
-    return TestClient(create_app(settings.model_copy(update={"security": security})))
+    app = create_app(settings.model_copy(update={"security": security}))
+    return TestClient(app, root_path=root_path)
 
 
 def _key(role: str) -> dict[str, str]:
@@ -133,12 +134,55 @@ def test_an_approver_reaches_the_decision(secured):
         ("POST", "/api/v1/models/m/versions/3/approve", "approver"),
         ("POST", "/api/v1/models/m/versions/3/reject", "approver"),
         ("POST", "/api/v1/models/m/versions/3/stage", "approver"),
+        ("POST", "/api/v1/models/m/versions/3/approve/", "approver"),
         ("GET", "/health/live", None),
         ("GET", "/static/js/core.js", None),
     ],
 )
 def test_required_role_per_route(method, path, role):
     assert required_role(method, path) == role
+
+
+# --------------------------------------------------------------------------- #
+# Behind a path prefix
+# --------------------------------------------------------------------------- #
+# `uvicorn --root-path /assay` puts the prefix in the request path as well as in
+# root_path, and the router strips it before matching. Authorization has to
+# judge the same path the router runs, or a prefixed approval reads as an
+# ordinary write that any engineer may make.
+PREFIX = "/assay"
+
+
+def test_a_path_prefix_cannot_turn_an_approval_into_an_ordinary_write(
+    clean_singletons, settings
+):
+    with _client(settings, root_path=PREFIX) as client:
+        response = client.post(
+            PREFIX + APPROVE, json={"target_stage": "Staging"}, headers=_key("engineer")
+        )
+    assert response.status_code == 403, response.text
+
+
+def test_public_paths_stay_open_behind_a_prefix(clean_singletons, settings):
+    with _client(settings, anonymous_read=False, root_path=PREFIX) as client:
+        assert client.get(PREFIX + "/health/live").status_code == 200
+        assert client.get(PREFIX + "/api/v1/models").status_code == 401
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected"),
+    [
+        ({"path": "/api/v1/models", "root_path": ""}, "/api/v1/models"),
+        ({"path": "/assay/api/v1/models", "root_path": "/assay"}, "/api/v1/models"),
+        ({"path": "/assay", "root_path": "/assay"}, "/"),
+        # Only a whole path segment is a prefix.
+        ({"path": "/assayer/api", "root_path": "/assay"}, "/assayer/api"),
+        # A server that does not prepend root_path to path.
+        ({"path": "/api/v1/models", "root_path": "/assay"}, "/api/v1/models"),
+    ],
+)
+def test_route_path_strips_only_a_mount_prefix(scope, expected):
+    assert route_path(scope) == expected
 
 
 # --------------------------------------------------------------------------- #
