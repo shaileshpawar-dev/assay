@@ -319,14 +319,28 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Container must not run as root
+      # The entrypoint starts as root only to fix ownership of mounted volumes,
+      # then execs the server under uid 10001 with gosu. What must never be
+      # root is the process that serves, so check PID 1 after the entrypoint
+      # has run -- not the image's default user.
+      - name: Serving process must not run as root
         run: |
-          user=$(docker run --rm --entrypoint sh fmops/api:ci -c 'id -u')
-          if [ "$user" = "0" ]; then
-            echo "::error::the API image runs as root"
+          docker run -d --name fmops-uid -e FMOPS_ENV=development fmops/api:ci
+          uid=""
+          # PID 1 is briefly the root entrypoint; wait until it has exec'd uvicorn.
+          for i in $(seq 1 30); do
+            cmd=$(docker exec fmops-uid sh -c 'tr "\000" " " < /proc/1/cmdline' 2>/dev/null || true)
+            case "$cmd" in
+              *uvicorn*) uid=$(docker exec fmops-uid awk '/^Uid:/{print $2}' /proc/1/status); break ;;
+            esac
+            sleep 1
+          done
+          docker rm -f fmops-uid >/dev/null
+          if [ -z "$uid" ] || [ "$uid" = "0" ]; then
+            echo "::error::the API server runs as root (uid '${uid:-unknown}')"
             exit 1
           fi
-          echo "API image runs as uid $user"
+          echo "API server runs as uid $uid"
 
       - name: API image starts and answers /health/live
         run: |
