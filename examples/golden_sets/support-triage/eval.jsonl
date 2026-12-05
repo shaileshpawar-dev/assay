@@ -1,0 +1,6 @@
+{"id": "t-201", "language": "en", "input": {"ticket_text": "Payments are being charged twice for some orders since this morning.", "customer_tier": "enterprise"}, "expected": {"priority": "p1"}}
+{"id": "t-202", "language": "en", "input": {"ticket_text": "The mobile app logs me out every time I switch accounts.", "customer_tier": "pro"}, "expected": {"priority": "p2"}}
+{"id": "t-203", "language": "en", "input": {"ticket_text": "Please rename the 'Archive' button to 'Move to archive'."}, "expected": {"priority": "p3"}}
+{"id": "t-204", "language": "ja", "input": {"ticket_text": "APIが全てのリクエストに503を返しています。至急対応をお願いします。", "customer_tier": "enterprise"}, "expected": {"priority": "p1"}}
+{"id": "t-205", "language": "ja", "input": {"ticket_text": "通知メールの件名が英語のままになっています。", "customer_tier": "pro"}, "expected": {"priority": "p2"}}
+{"id": "t-206", "language": "ja", "input": {"ticket_text": "ダッシュボードの色をもう少し明るくしてほしいです。", "customer_tier": "free"}, "expected": {"priority": "p3"}}

@@ -40,9 +40,6 @@ from jinja2 import StrictUndefined, TemplateError, meta, nodes, pass_eval_contex
 from jinja2.environment import Template
 from jinja2.filters import FILTERS
 from jinja2.sandbox import ImmutableSandboxedEnvironment, SecurityError
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError
-from jsonschema.validators import validator_for
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -54,6 +51,7 @@ from pydantic import (
 
 from assay.core.digest import CanonicalFormError, canonical_json
 from assay.core.exceptions import PromptOutputError, PromptRenderError, PromptSpecError
+from assay.core.json_schema import check_schema, schema_errors, validator
 
 MAX_TEMPLATE_CHARS = 32_000
 MAX_VARIABLES_BYTES = 64 * 1024
@@ -257,64 +255,6 @@ def _compiled(source: str) -> Template:
 
 
 # --------------------------------------------------------------------------- #
-# JSON Schemas
-# --------------------------------------------------------------------------- #
-_UNKNOWN_DIALECT = object()
-
-
-def _validator_class(schema: Mapping[str, Any]) -> Any:
-    """The validator for ``schema``'s declared dialect, 2020-12 when undeclared.
-
-    An unknown ``$schema`` is refused rather than read as some other dialect.
-    """
-    cls = validator_for(schema, default=_UNKNOWN_DIALECT)
-    if cls is _UNKNOWN_DIALECT:
-        if "$schema" in schema:
-            raise ValueError(f"unknown JSON Schema dialect {schema['$schema']!r}")
-        return Draft202012Validator
-    return cls
-
-
-def _validator(schema: Mapping[str, Any]) -> Any:
-    return _validator_class(schema)(schema)
-
-
-def _check_schema(schema: Mapping[str, Any], field: str) -> None:
-    try:
-        cls = _validator_class(schema)
-    except ValueError as exc:
-        raise ValueError(f"{field}: {exc}") from None
-    try:
-        cls.check_schema(schema)
-    except SchemaError as exc:
-        raise ValueError(f"{field} is not a valid JSON Schema: {exc.message}") from None
-    # A remote $ref could change what the schema means without changing its
-    # digest; a digest must cover everything the schema means.
-    stack: list[Any] = [schema]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, Mapping):
-            for key in ("$ref", "$dynamicRef"):
-                ref = node.get(key)
-                if isinstance(ref, str) and not ref.startswith("#"):
-                    raise ValueError(
-                        f"{field}: {key} {ref!r} points outside the schema; only "
-                        "references within it ('#/...') are allowed"
-                    )
-            stack.extend(node.values())
-        elif isinstance(node, list):
-            stack.extend(node)
-
-
-def _errors(validator: Any, value: Any) -> list[str]:
-    found = sorted(validator.iter_errors(value), key=lambda e: [str(p) for p in e.path])
-    return [
-        f"{'/'.join(str(p) for p in error.path) or '(root)'}: {error.message}"
-        for error in found[:5]
-    ]
-
-
-# --------------------------------------------------------------------------- #
 # The prompt version
 # --------------------------------------------------------------------------- #
 StopSequence = Annotated[str, Field(min_length=1, max_length=100)]
@@ -359,7 +299,7 @@ class PromptSpec(BaseModel):
     @field_validator("variables")
     @classmethod
     def _variables_schema(cls, value: dict[str, Any]) -> dict[str, Any]:
-        _check_schema(value, "variables")
+        check_schema(value, "variables")
         if value.get("type") != "object":
             raise ValueError('the variables schema must describe an object ("type": "object")')
         return value
@@ -368,7 +308,7 @@ class PromptSpec(BaseModel):
     @classmethod
     def _output_schema(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
         if value is not None:
-            _check_schema(value, "output_schema")
+            check_schema(value, "output_schema")
         return value
 
     @model_validator(mode="after")
@@ -434,7 +374,7 @@ def _checked_variables(spec: PromptSpec, variables: Any) -> dict[str, Any]:
         )
     # The canonical copy: NFC text, so either Unicode form renders the same.
     data: dict[str, Any] = json.loads(payload)
-    problems = _errors(_validator(spec.variables), data)
+    problems = schema_errors(validator(spec.variables), data)
     if problems:
         raise PromptRenderError(
             "variables do not match the prompt's schema: " + "; ".join(problems),
@@ -483,7 +423,7 @@ def validate_output(spec: PromptSpec, output: Any) -> Any:
             value = json.loads(output)
         except ValueError as exc:
             raise PromptOutputError(f"the output is not JSON: {exc}") from None
-    problems = _errors(_validator(spec.output_schema), value)
+    problems = schema_errors(validator(spec.output_schema), value)
     if problems:
         raise PromptOutputError(
             "the output does not match the prompt's output schema: " + "; ".join(problems),

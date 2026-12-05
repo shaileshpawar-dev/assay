@@ -2,7 +2,9 @@
 
 Registration goes through here: the content is validated for its kind and put
 in canonical form (every default filled in the same way), so equal content
-always gets the same digest. Design: ``docs/artifacts.md``.
+always gets the same digest. A golden set's items go to the artifact store,
+named by their digests, and its record holds those digests (see
+:mod:`assay.golden.sets`). Design: ``docs/artifacts.md``.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from assay.core.exceptions import ArtifactError
+from assay.core.storage import ArtifactStore
 from assay.registry.artifacts import (
     Artifact,
     ArtifactKind,
@@ -39,6 +42,12 @@ def canonical_content(kind: ArtifactKind, content: Mapping[str, Any]) -> dict[st
             "model versions are registered by training or upload, which number them",
             kind=kind.value,
         )
+    if kind is ArtifactKind.GOLDEN_SET:
+        raise ArtifactError(
+            "a golden set's items go to the artifact store; register it with "
+            "register_artifact",
+            kind=kind.value,
+        )
     if kind in _LATER:
         raise ArtifactError(
             f"registering {kind.value} artifacts arrives with {_LATER[kind]}", kind=kind.value
@@ -54,10 +63,23 @@ def register_artifact(
     *,
     description: str = "",
     author: str | None = None,
+    store: ArtifactStore | None = None,
 ) -> tuple[Artifact, bool]:
-    """Validate and record ``content`` as the next version of ``name``."""
+    """Validate and record ``content`` as the next version of ``name``.
+
+    ``store`` is where a golden set's items go; the configured artifact store
+    when not given. Other kinds keep their whole content in the record.
+    """
     selected = artifact_kind(kind)
     validate_artifact_name(name)
+    if selected is ArtifactKind.GOLDEN_SET:
+        from assay.golden.sets import register_golden_set
+
+        if not isinstance(content, Mapping):
+            raise ArtifactError("artifact content must be an object", kind=selected.value)
+        return register_golden_set(
+            repository, name, content, description=description, author=author, store=store
+        )
     canonical = canonical_content(selected, content)
     metadata = {"description": description} if description else {}
     return repository.register(selected, name, canonical, metadata=metadata, author=author)

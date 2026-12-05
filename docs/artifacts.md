@@ -18,7 +18,7 @@ Phase 1 changes what may serve traffic.
 |---|---|---|
 | `model` | the trained artifact file and its input signature | `{"artifact_sha256": <SHA-256 of the file bytes>, "signature": <signature>}` |
 | `prompt` | template (sandboxed Jinja2), system message, variables JSON Schema, output JSON Schema, generation parameters, target route | those fields as canonical JSON |
-| `golden_set` | items in three splits (calibration, anchor, eval), label schema, provenance, licence | per split: its items as sorted canonical JSON lines; per set: the split digests plus metadata |
+| `golden_set` | items in up to three splits (calibration, anchor, eval), item schema, provenance, licence, languages | per split: its items as sorted canonical JSON lines; per set: the split digests and item counts with the item schema, provenance, licence and languages |
 | `policy` | thresholds, comparison margin, approval rules | the validated policy, every default filled in, as canonical JSON |
 | `endpoint_config` | serve flags and a weights manifest | canonical JSON; the schema stays minimal until Phase 7 |
 | `judge` | judge route, judge prompt digest, rubric, scale, mode | canonical JSON; the schema stays minimal until Phase 5 |
@@ -134,11 +134,48 @@ library keeps working, unchanged, for the existing LLM evaluation path.
 
 ## Golden sets
 
-Items arrive as JSONL, one split at a time. Strings are NFC-normalised, and a
-split's digest covers its sorted canonical lines, so item order does not change
-the digest but any changed item does. Provenance and an SPDX licence are
-required. Items are stored in the artifact store under
-`golden_sets/<name>/<split digest>.jsonl`.
+A golden set is the labelled data releases are measured on: items, each a JSON
+object holding an input and its labels, in up to three splits.
+
+| Split | Used for |
+|---|---|
+| `calibration` | calibrating judges against human labels (Phase 5) |
+| `anchor` | fixed items that stay the same from release to release |
+| `eval` | comparing a candidate with the incumbent (Phase 4) |
+
+| Field | Meaning |
+|---|---|
+| `item_schema` | JSON Schema of one item (`"type": "object"`); every item is checked against it, under the same rules as a prompt's schemas |
+| `provenance` | `source` (required), `method`, `collected`, `notes`: where the items came from and how they were labelled |
+| `licence` | an SPDX expression: `MIT`, `CC-BY-4.0`, `MIT OR Apache-2.0`. `NOASSERTION` and `NONE` are refused; data under your own terms is `LicenseRef-<name>` |
+| `languages` | optional BCP 47 tags (`en`, `ja`, `pt-BR`), sorted and de-duplicated |
+| `splits` | the items of each split present; none may be empty |
+
+A split's digest covers its items as sorted canonical JSON lines (digest
+domain `golden_split`), so item order does not change it, while an edited,
+added, removed or duplicated item does. The items go to the artifact store at
+`golden_sets/<name>/<split digest>.jsonl`, a location the digest determines;
+the record holds the split digests and item counts with the fields above, so
+the set's digest covers all of them. Every split is checked before any is
+stored, and one item that does not fit the schema stops the whole set.
+
+Reading a split re-hashes it, and refuses (409) a split file or a record that
+no longer matches its digest. Registering the same set again rewrites its
+split files, which repairs a damaged copy.
+
+An item repeated within a split, or shared between two splits, is noted in the
+version's metadata (`repeated_items`, `shared_items`) rather than refused:
+Phase 4 decides what leakage blocks.
+
+On the command line, a YAML manifest holds the fields above and names one JSON
+Lines file per split, relative to the manifest and inside its directory (see
+`examples/golden_sets/support-triage/`):
+
+    assay artifacts register golden_set support-triage examples/golden_sets/support-triage/manifest.yaml
+
+Over HTTP, `POST /api/v1/artifacts/golden_set` takes the same fields with the
+items inline. A split holds at most 100,000 items and 64 MiB of canonical JSON
+lines.
 
 ## Policies
 
@@ -157,8 +194,9 @@ needs the approver role, and every registration is audited.
 | `GET /api/v1/artifacts?kind=` | viewer | The newest version of every artifact, every kind side by side; a model version without a digest is listed as `pending` |
 | `GET /api/v1/artifacts/{kind}/{name}/versions` | viewer | Versions with digests and parents |
 | `GET /api/v1/artifacts/{kind}/{name}/versions/{version}` | viewer | One version, with its canonical content |
-| `POST /api/v1/artifacts/{kind}` | engineer (policy: approver) | Register; 201 for a new version, 200 when the content is unchanged; returns the digest. Prompts now; golden sets and policies as they land; judges and endpoint configs with Phases 5 and 7 |
+| `POST /api/v1/artifacts/{kind}` | engineer (policy: approver) | Register; 201 for a new version, 200 when the content is unchanged; returns the digest. Prompts and golden sets now; policies as they land; judges and endpoint configs with Phases 5 and 7 |
 | `POST /api/v1/artifacts/prompt/{name}/versions/{version}/render` | engineer | Render a prompt version without invoking a model |
+| `GET /api/v1/artifacts/golden_set/{name}/versions/{version}/splits/{split}?offset=&limit=` | viewer | A split's items, checked against its digest, a page at a time (at most 1,000 items) |
 | `POST /api/v1/policies`, `GET /api/v1/policies/{name}` | approver, viewer | Policies as YAML |
 
 Models are not registered here: training and upload register them, and the
@@ -169,7 +207,9 @@ registry view reads them from the model registry. On the command line,
 
 - Property (Hypothesis): identical content gives the same digest, whatever the
   key order, Unicode normal form or golden-set item order; one changed byte
-  gives a different digest, for every kind.
+  gives a different digest, for every kind. A golden set's items in any order
+  are the same version, any changed item is a new one, every split reads back
+  as the items registered, and a stored split with any byte changed is refused.
 - Unit: canonical JSON rules, repository immutability and idempotency, sandbox
   escapes refused, schema validation, policy defaults preserved for every
   profile, and the dialect guard.

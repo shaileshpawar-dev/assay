@@ -17,6 +17,7 @@ Makefile, cron and a developer's terminal all drive the platform the same way::
     assay artifacts list
     assay artifacts backfill --verify
     assay artifacts register prompt support-summary examples/prompts/support-summary.yaml
+    assay artifacts register golden_set support-triage examples/golden_sets/support-triage/manifest.yaml
     assay status
 
 Implemented with argparse so the CLI has no dependency of its own.
@@ -719,9 +720,15 @@ def cmd_artifacts_register(args: argparse.Namespace) -> int:
     from assay.registry.artifacts import ArtifactRepository
     from assay.registry.kinds import register_artifact
 
-    content = yaml.safe_load(Path(args.file).read_text(encoding="utf-8"))  # JSON is YAML too
-    if not isinstance(content, dict):
-        raise ArtifactError(f"{args.file} must hold one object (a mapping)")
+    path = Path(args.file)
+    if args.kind == "golden_set":
+        from assay.golden.sets import load_manifest
+
+        content = load_manifest(path)  # the manifest names a JSON Lines file per split
+    else:
+        content = yaml.safe_load(path.read_text(encoding="utf-8"))  # JSON is YAML too
+        if not isinstance(content, dict):
+            raise ArtifactError(f"{args.file} must hold one object (a mapping)")
     record, created = register_artifact(
         ArtifactRepository(),
         args.kind,
@@ -904,11 +911,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     backfill.set_defaults(func=cmd_artifacts_backfill)
     register = artifacts_sub.add_parser(
-        "register", help="register a prompt (and later, other kinds) from a YAML or JSON file"
+        "register", help="register a prompt or golden set from its file"
     )
-    register.add_argument("kind", help="the artifact kind, e.g. prompt")
+    register.add_argument("kind", help="the artifact kind: prompt or golden_set")
     register.add_argument("name", help="the artifact's name, e.g. support-summary")
-    register.add_argument("file", help="YAML or JSON file holding the content")
+    register.add_argument(
+        "file",
+        help="YAML or JSON holding the content; for a golden set, its manifest, which "
+        "names a JSON Lines file for each split",
+    )
     register.add_argument("--description", help="what this version is for")
     register.set_defaults(func=cmd_artifacts_register)
 

@@ -150,6 +150,12 @@ class PromptOutputError(ArtifactError):
     code = "prompt_output_invalid"
 
 
+class GoldenSetError(ArtifactError):
+    """A golden set is malformed: its items, splits, schema, provenance or licence."""
+
+    code = "golden_set_invalid"
+
+
 class ApprovalRejectedError(AssayError):
     """The candidate model did not clear the configured approval gate."""
 

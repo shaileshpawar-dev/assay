@@ -133,6 +133,8 @@ def test_an_approver_reaches_the_decision(secured):
         ("GET", "/api/v1/artifacts/prompt/p/versions/1", "viewer"),
         ("POST", "/api/v1/artifacts/prompt", "engineer"),
         ("POST", "/api/v1/artifacts/prompt/p/versions/1/render", "engineer"),
+        ("GET", "/api/v1/artifacts/golden_set/g/versions/1/splits/eval", "viewer"),
+        ("POST", "/api/v1/artifacts/golden_set", "engineer"),
         ("POST", "/api/v1/predict", "engineer"),
         ("POST", "/api/v1/deployments/rollback", "engineer"),
         ("POST", "/api/v1/models/m/versions/3/approve", "approver"),

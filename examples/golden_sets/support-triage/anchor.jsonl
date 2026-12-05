@@ -1,0 +1,3 @@
+{"id": "t-101", "language": "en", "input": {"ticket_text": "Password reset emails are not arriving for any user on our domain.", "customer_tier": "pro"}, "expected": {"priority": "p1"}}
+{"id": "t-102", "language": "en", "input": {"ticket_text": "Search results load slowly, about five seconds, but they do load."}, "expected": {"priority": "p2"}}
+{"id": "t-103", "language": "ja", "input": {"ticket_text": "ヘルプページの誤字を見つけました。", "customer_tier": "free"}, "expected": {"priority": "p3"}}

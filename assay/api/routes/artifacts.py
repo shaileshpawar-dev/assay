@@ -4,7 +4,9 @@ Models are registered by training or upload and numbered by the model registry,
 which stays the compatibility view; each of their versions is listed here with
 its digest, or as pending when it predates digests. Every other kind is
 registered here: its content is validated for its kind, and registering
-unchanged content returns the existing version. Design: ``docs/artifacts.md``.
+unchanged content returns the existing version. A golden set's items are read
+split by split, checked against the split's digest on every read. Design:
+``docs/artifacts.md``.
 """
 
 from __future__ import annotations
@@ -144,4 +146,31 @@ def render_prompt(name: str, version: int, payload: RenderPromptRequest) -> dict
         "parameters": spec.parameters.model_dump(exclude_none=True),
         "system": rendered.system,
         "prompt": rendered.prompt,
+    }
+
+
+@router.get(
+    "/golden_set/{name}/versions/{version}/splits/{split}",
+    summary="One split of a golden set version, checked against its digest",
+)
+def golden_set_split(
+    name: str,
+    version: int,
+    split: str,
+    offset: int = Query(default=0, ge=0, description="Items to skip"),
+    limit: int = Query(default=100, ge=1, le=1000, description="Items to return"),
+) -> dict[str, Any]:
+    from assay.golden.sets import read_split
+
+    record = ArtifactRepository().get(ArtifactKind.GOLDEN_SET, name, version)
+    items = read_split(record, split)
+    return {
+        "name": name,
+        "version": version,
+        "split": split,
+        "digest": record.content["splits"][split]["digest"],
+        "total": len(items),
+        "offset": offset,
+        "limit": limit,
+        "items": items[offset : offset + limit],
     }

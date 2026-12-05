@@ -1,0 +1,35 @@
+# A golden set as an artifact (docs/artifacts.md). Register it with:
+#   assay artifacts register golden_set support-triage examples/golden_sets/support-triage/manifest.yaml
+# Each split's items are stored under their digest; reordering lines changes
+# nothing, while any edited, added or removed item makes a new version.
+# The items are written for this repository: synthetic tickets, no real customers.
+item_schema:
+  type: object
+  properties:
+    id: {type: string, pattern: "^t-[0-9]{3}$"}
+    language: {type: string, enum: [en, ja]}
+    input:
+      type: object
+      properties:
+        ticket_text: {type: string, minLength: 1, maxLength: 4000}
+        customer_tier: {type: string, enum: [free, pro, enterprise]}
+      required: [ticket_text]
+      additionalProperties: false
+    expected:
+      type: object
+      properties:
+        priority: {type: string, enum: [p1, p2, p3]}
+      required: [priority]
+      additionalProperties: false
+  required: [id, language, input, expected]
+  additionalProperties: false
+provenance:
+  source: Written for the Assay repository as an example; no real tickets or customers.
+  method: Each ticket labelled with the priority a support lead would give it.
+  collected: 2026-12
+licence: MIT
+languages: [en, ja]
+splits:
+  calibration: calibration.jsonl
+  anchor: anchor.jsonl
+  eval: eval.jsonl
