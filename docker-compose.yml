@@ -1,6 +1,6 @@
 # Local Assay stack.
 #
-#   docker compose up -d          bring up API, MLflow, Prometheus, Grafana, MinIO
+#   docker compose up -d          bring up API, MLflow, Prometheus, Grafana
 #   docker compose --profile bootstrap up bootstrap   generate data + train + promote
 #   docker compose logs -f api
 #   docker compose down -v        tear down including volumes
@@ -12,7 +12,6 @@
 #   MLflow           http://localhost:5000
 #   Prometheus       http://localhost:9090
 #   Grafana          http://localhost:3000   (admin / admin by default)
-#   MinIO console    http://localhost:9001   (S3-compatible, exercises the S3 path)
 
 name: assay
 
@@ -163,31 +162,9 @@ services:
       - prometheus
     restart: unless-stopped
 
-  # S3-compatible object storage. Optional, but it lets the S3ArtifactStore code
-  # path be exercised locally rather than only asserted about.
-  minio:
-    image: minio/minio:RELEASE.2025-01-20T14-49-07Z
-    container_name: assay-minio
-    profiles: ["s3"]
-    ports:
-      - "9000:9000"
-      - "9001:9001"
-    environment:
-      MINIO_ROOT_USER: ${MINIO_USER:-assayadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_PASSWORD:-assayadmin123}
-    command: server /data --console-address ":9001"
-    volumes:
-      - assay-minio:/data
-    healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
-
 volumes:
   assay-artifacts:
   assay-data:
   assay-mlflow:
   assay-prometheus:
   assay-grafana:
-  assay-minio:

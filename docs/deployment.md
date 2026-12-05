@@ -25,19 +25,11 @@ docker compose --profile bootstrap up bootstrap    # data + train + promote + de
 | MLflow | http://localhost:5000 | experiments and registry |
 | Prometheus | http://localhost:9090 | metrics + alert rules |
 | Grafana | http://localhost:3000 | dashboards (admin/admin) |
-| MinIO | http://localhost:9001 | S3-compatible, `--profile s3` |
 
-MinIO is worth calling out: it lets the `S3ArtifactStore` code path be genuinely
-exercised locally rather than only asserted about.
-
-```bash
-docker compose --profile s3 up -d minio
-export ASSAY_AWS__ENABLED=true \
-       ASSAY_AWS__S3_BUCKET=assay \
-       AWS_ACCESS_KEY_ID=assayadmin \
-       AWS_SECRET_ACCESS_KEY=assayadmin123 \
-       AWS_ENDPOINT_URL=http://localhost:9000
-```
+The S3 artifact store, which the AWS deployment will use for every model, has
+no local server. `tests/unit/test_storage_s3.py` runs it against moto's
+in-process S3 on every CI run instead, including a model that is trained into
+S3 and loaded back.
 
 ## Container images
 
