@@ -132,6 +132,24 @@ class ArtifactConflictError(ArtifactError):
     http_status = 409
 
 
+class PromptSpecError(ArtifactError):
+    """A prompt version is malformed: its template, schemas or parameters."""
+
+    code = "prompt_invalid"
+
+
+class PromptRenderError(ArtifactError):
+    """A prompt version could not be rendered with the variables given."""
+
+    code = "prompt_render_failed"
+
+
+class PromptOutputError(ArtifactError):
+    """A model's output does not satisfy the prompt version's output schema."""
+
+    code = "prompt_output_invalid"
+
+
 class ApprovalRejectedError(AssayError):
     """The candidate model did not clear the configured approval gate."""
 

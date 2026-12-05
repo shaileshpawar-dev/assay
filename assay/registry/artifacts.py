@@ -60,6 +60,10 @@ class ArtifactKind(str, Enum):
     JUDGE = "judge"
 
 
+# Content stored in a row. Anything larger (model files, golden-set items)
+# lives in the artifact store and is referred to by URI and digest.
+MAX_CONTENT_BYTES = 1024 * 1024
+
 # The order kinds are listed in, everywhere a view lists several.
 KIND_ORDER = {kind: rank for rank, kind in enumerate(ArtifactKind)}
 
@@ -269,6 +273,13 @@ class ArtifactRepository:
             raise ArtifactError(
                 f"content has no canonical form: {exc}", kind=kind.value, name=name
             ) from exc
+        if len(payload) > MAX_CONTENT_BYTES:
+            raise ArtifactError(
+                f"content is {len(payload)} bytes as canonical JSON; a record holds at most "
+                f"{MAX_CONTENT_BYTES}",
+                kind=kind.value,
+                name=name,
+            )
         digest = digest_bytes(kind.value, payload)
         parent_digests = _parent_digests(parents)
         extra = _metadata(metadata)

@@ -2,17 +2,19 @@
 
 Models are registered by training or upload and numbered by the model registry,
 which stays the compatibility view; each of their versions is listed here with
-its digest, or as pending when it predates digests. Prompts, golden sets and
-policies are registered through their own endpoints as each kind lands. Design:
-``docs/artifacts.md``.
+its digest, or as pending when it predates digests. Every other kind is
+registered here: its content is validated for its kind, and registering
+unchanged content returns the existing version. Design: ``docs/artifacts.md``.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request, Response
+from pydantic import BaseModel, Field
 
+from assay.api.security import request_actor
 from assay.core.exceptions import ArtifactNotFoundError
 from assay.registry.artifacts import (
     ArtifactEntry,
@@ -24,8 +26,30 @@ from assay.registry.artifacts import (
     version_entries,
 )
 from assay.registry.factory import get_registry
+from assay.registry.kinds import register_artifact
 
 router = APIRouter(prefix="/api/v1/artifacts", tags=["artifacts"])
+
+
+class RegisterArtifactRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    name: str
+    description: str = Field(default="", max_length=2000)
+    content: dict[str, Any]
+
+
+class RenderPromptRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    variables: dict[str, Any] = Field(default_factory=dict)
+
+
+def _full(record: Any) -> dict[str, Any]:
+    body = ArtifactEntry.of(record).model_dump(mode="json", exclude={"versions"})
+    body["content"] = record.content
+    body["metadata"] = record.metadata
+    return body
 
 
 @router.get("", summary="The newest version of every artifact")
@@ -81,3 +105,43 @@ def get_version(kind: str, name: str, version: int) -> dict[str, Any]:
     body["content"] = record.content if record is not None else None
     body["metadata"] = record.metadata if record is not None else {}
     return body
+
+
+@router.post("/{kind}", status_code=201, summary="Register a new version")
+def register(
+    kind: str, payload: RegisterArtifactRequest, request: Request, response: Response
+) -> dict[str, Any]:
+    """201 with the new version, or 200 with the existing one when the content
+    is unchanged. Either way the body carries the digest."""
+    record, created = register_artifact(
+        ArtifactRepository(),
+        kind,
+        payload.name,
+        payload.content,
+        description=payload.description,
+        author=request_actor(request),
+    )
+    if not created:
+        response.status_code = 200
+    return {**_full(record), "created": created}
+
+
+@router.post(
+    "/prompt/{name}/versions/{version}/render",
+    summary="Render a prompt version without invoking a model",
+)
+def render_prompt(name: str, version: int, payload: RenderPromptRequest) -> dict[str, Any]:
+    from assay.llmops.prompts.spec import parse_prompt, render
+
+    record = ArtifactRepository().get(ArtifactKind.PROMPT, name, version)
+    spec = parse_prompt(record.content)
+    rendered = render(spec, payload.variables)
+    return {
+        "name": name,
+        "version": version,
+        "digest": record.digest,
+        "target_route": spec.target_route,
+        "parameters": spec.parameters.model_dump(exclude_none=True),
+        "system": rendered.system,
+        "prompt": rendered.prompt,
+    }

@@ -84,14 +84,53 @@ files; it never deserialises them.
 
 ## Prompts
 
-New prompt versions are registered through the API as artifacts and rendered
-by an immutable Jinja2 sandbox with strict undefined variables: a template
-cannot reach attributes such as `__class__` or mutate its inputs, and a
-missing variable raises instead of rendering empty. Variables are validated
-against the version's variables schema before rendering. Outputs are validated
-against its output schema once the invoke path exists (Phases 2 and 3). The
-YAML prompt library keeps working, unchanged, for the existing LLM evaluation
-path.
+A prompt version is registered with `POST /api/v1/artifacts/prompt`, or
+`assay artifacts register prompt <name> <file>` from YAML or JSON (see
+[examples/prompts](../examples/prompts/support-summary.yaml)). Its content:
+
+| Field | Meaning |
+|---|---|
+| `template`, `system` | Jinja2, in the restricted language below; `system` is optional |
+| `variables` | JSON Schema of an object: the variables a render must supply |
+| `output_schema` | optional JSON Schema the model's output must satisfy |
+| `parameters` | `temperature`, `top_p`, `max_tokens`, `stop`, `seed`, `presence_penalty`, `frequency_penalty`; nothing else |
+| `target_route` | the route the prompt is meant for, e.g. `support/summary` |
+
+The digest covers the validated content, with unset options left out so that
+adding an optional field later keeps today's digests.
+
+Templates are checked when they are registered, so a template that could not
+render never gets a version:
+
+- **Sandbox.** An immutable Jinja2 sandbox with strict undefined variables: a
+  template cannot reach Python internals such as `__class__`, cannot change its
+  inputs, and a missing variable is an error, never an empty string. Every
+  variable a template reads must be declared in its variables schema.
+- **A small language.** No globals, calls, macros, `set`, `with`, `include`,
+  `import` or `extends`; no `*`, `**` or `%`; no attribute or key starting
+  with `_`. Filters are the deterministic ones whose output grows at most
+  linearly (`random`, `format`, `center`, `indent`, `wordwrap`, `batch`,
+  `slice` and `attr` are not available), so the same variables always render
+  the same text.
+- **Bounded work.** Loops nest at most two deep and run over at most 1,000
+  items, never over a string. A template is at most 32,000 characters and
+  reads variables at most 200 times; variables are at most 64 KiB as JSON; the
+  rendered text is at most 100,000 characters; `join`, `replace` and `tojson`
+  are bounded too.
+- **Schemas.** Any JSON Schema dialect `jsonschema` knows, named by `$schema`,
+  2020-12 when unnamed; an unknown dialect is refused. `$ref` must stay inside
+  the schema: a remote reference could change what the schema means without
+  changing its digest.
+
+Rendering (`POST /api/v1/artifacts/prompt/{name}/versions/{version}/render`)
+validates the variables against the schema first, in NFC, so either Unicode
+form renders the same text. Outputs are checked against the output schema by
+`validate_output`; the invoke path applies it from Phase 3.
+
+The sandbox is the security boundary. The limits bound how much work a render
+can do, but they are not a wall-clock limit: that arrives in Phase 3, when
+rendering moves out of the API process with the invoke path. The YAML prompt
+library keeps working, unchanged, for the existing LLM evaluation path.
 
 ## Golden sets
 
@@ -118,7 +157,8 @@ needs the approver role, and every registration is audited.
 | `GET /api/v1/artifacts?kind=` | viewer | The newest version of every artifact, every kind side by side; a model version without a digest is listed as `pending` |
 | `GET /api/v1/artifacts/{kind}/{name}/versions` | viewer | Versions with digests and parents |
 | `GET /api/v1/artifacts/{kind}/{name}/versions/{version}` | viewer | One version, with its canonical content |
-| `POST /api/v1/artifacts/{kind}` | engineer (policy: approver) | Register; 201 for a new version, 200 when the content is unchanged; returns the digest. Arrives with each kind |
+| `POST /api/v1/artifacts/{kind}` | engineer (policy: approver) | Register; 201 for a new version, 200 when the content is unchanged; returns the digest. Prompts now; golden sets and policies as they land; judges and endpoint configs with Phases 5 and 7 |
+| `POST /api/v1/artifacts/prompt/{name}/versions/{version}/render` | engineer | Render a prompt version without invoking a model |
 | `POST /api/v1/policies`, `GET /api/v1/policies/{name}` | approver, viewer | Policies as YAML |
 
 Models are not registered here: training and upload register them, and the

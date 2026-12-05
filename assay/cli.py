@@ -16,6 +16,7 @@ Makefile, cron and a developer's terminal all drive the platform the same way::
     assay llm eval --dataset support_triage --compare 1.0.0 1.1.0
     assay artifacts list
     assay artifacts backfill --verify
+    assay artifacts register prompt support-summary examples/prompts/support-summary.yaml
     assay status
 
 Implemented with argparse so the CLI has no dependency of its own.
@@ -708,6 +709,36 @@ def cmd_artifacts_backfill(args: argparse.Namespace) -> int:
     return 1 if report.conflicts else 0
 
 
+def cmd_artifacts_register(args: argparse.Namespace) -> int:
+    from pathlib import Path
+
+    import yaml
+
+    from assay.core.digest import short
+    from assay.core.exceptions import ArtifactError
+    from assay.registry.artifacts import ArtifactRepository
+    from assay.registry.kinds import register_artifact
+
+    content = yaml.safe_load(Path(args.file).read_text(encoding="utf-8"))  # JSON is YAML too
+    if not isinstance(content, dict):
+        raise ArtifactError(f"{args.file} must hold one object (a mapping)")
+    record, created = register_artifact(
+        ArtifactRepository(),
+        args.kind,
+        args.name,
+        content,
+        description=args.description or "",
+        author="cli",
+    )
+    if args.json:
+        _out({**record.model_dump(mode="json"), "created": created}, as_json=True)
+        return 0
+    state = "registered" if created else "unchanged; already"
+    print(f"{record.kind.value} {record.name}: {state} version {record.version}")
+    print(f"  digest {record.digest}  ({short(record.digest)})")
+    return 0
+
+
 # --------------------------------------------------------------------------- #
 # parser
 # --------------------------------------------------------------------------- #
@@ -872,6 +903,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", help="hash and report; record nothing"
     )
     backfill.set_defaults(func=cmd_artifacts_backfill)
+    register = artifacts_sub.add_parser(
+        "register", help="register a prompt (and later, other kinds) from a YAML or JSON file"
+    )
+    register.add_argument("kind", help="the artifact kind, e.g. prompt")
+    register.add_argument("name", help="the artifact's name, e.g. support-summary")
+    register.add_argument("file", help="YAML or JSON file holding the content")
+    register.add_argument("--description", help="what this version is for")
+    register.set_defaults(func=cmd_artifacts_register)
 
     # meta
     status = sub.add_parser("status", help="platform status summary")

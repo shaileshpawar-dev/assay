@@ -129,6 +129,10 @@ def test_an_approver_reaches_the_decision(secured):
     ("method", "path", "role"),
     [
         ("GET", "/api/v1/models", "viewer"),
+        ("GET", "/api/v1/artifacts", "viewer"),
+        ("GET", "/api/v1/artifacts/prompt/p/versions/1", "viewer"),
+        ("POST", "/api/v1/artifacts/prompt", "engineer"),
+        ("POST", "/api/v1/artifacts/prompt/p/versions/1/render", "engineer"),
         ("POST", "/api/v1/predict", "engineer"),
         ("POST", "/api/v1/deployments/rollback", "engineer"),
         ("POST", "/api/v1/models/m/versions/3/approve", "approver"),
