@@ -52,6 +52,7 @@ Every phase must keep these true.
 - [ ] All 10 CI jobs green on the default branch
 - [x] Repository renamed on GitHub: `shaileshpawar-dev/assay` (the old URL redirects)
 - [x] The production image, run locally, serves the console and refuses writes without a key
+- [x] The Compose stack runs locally: the bootstrap registers, promotes and deploys a model through the MLflow server, Prometheus scrapes the API, and Grafana loads both dashboards
 
 ## Out of scope
 

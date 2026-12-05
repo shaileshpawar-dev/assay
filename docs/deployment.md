@@ -26,6 +26,13 @@ docker compose --profile bootstrap up bootstrap    # data + train + promote + de
 | Prometheus | http://localhost:9090 | metrics + alert rules |
 | Grafana | http://localhost:3000 | dashboards (admin/admin) |
 
+In this stack every model is registered through the MLflow server. MLflow 2.9+
+servers accept a local file as a version's source only from inside the run
+that produced it, so each version points at its run's copy (`runs:/<run_id>`),
+and the platform's own artifact URI, the one serving loads, is kept in the
+`assay.artifact_uri` tag. An uploaded model has no training run, so it gets one
+in the `assay-uploads` experiment.
+
 The S3 artifact store, which the AWS deployment will use for every model, has
 no local server. `tests/unit/test_storage_s3.py` runs it against moto's
 in-process S3 on every CI run instead, including a model that is trained into

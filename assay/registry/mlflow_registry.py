@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 from datetime import UTC
 from typing import Any
+from urllib.parse import urlparse
 
 from assay.core.audit import audit
 from assay.core.config import Settings, get_settings
@@ -39,9 +40,15 @@ logger = get_logger(__name__)
 STAGE_TAG = "assay.stage"
 STATUS_TAG = "assay.status"
 TRANSITION_TAG_PREFIX = "assay.transition."
+# Where the platform stored the artifact. Against an MLflow server the version's
+# own `source` points at the run's copy instead (see _mlflow_source).
+ARTIFACT_URI_TAG = "assay.artifact_uri"
+# Uploaded models have no training run; one is created here to hold each.
+UPLOADS_EXPERIMENT = "assay-uploads"
 _RESERVED_TAGS = (
     STAGE_TAG,
     STATUS_TAG,
+    ARTIFACT_URI_TAG,
     "assay.dataset_version",
     "assay.dataset_hash",
     "assay.git_commit",
@@ -127,6 +134,53 @@ class MLflowModelRegistry(ModelRegistry):
                 version=version,
             ) from exc
 
+    def _talks_to_a_server(self) -> bool:
+        return urlparse(self.settings.mlflow_registry_uri).scheme in ("http", "https")
+
+    def _mlflow_source(
+        self, name: str, artifact_uri: str, run_id: str | None
+    ) -> tuple[str, str | None]:
+        """A model-version source MLflow will accept, and the run it belongs to.
+
+        Since MLflow 2.9 a tracking server refuses a local path as a source
+        unless it lies inside the artifact directory of the run it names, a
+        guard against path traversal; a store opened directly does not check.
+        The platform reads its own artifact URI from a tag, so against a server
+        the version points at the run's copy instead: training has already
+        logged the model directory into its run, and an upload is given a run
+        of its own. Remote URIs such as s3:// are accepted as they are.
+        """
+        if not self._talks_to_a_server() or urlparse(artifact_uri).scheme not in ("", "file"):
+            return artifact_uri, run_id
+        if run_id is None:
+            run_id = self._run_holding(name, artifact_uri)
+        return f"runs:/{run_id}", run_id
+
+    def _run_holding(self, name: str, artifact_uri: str) -> str:
+        """Create an MLflow run that holds an uploaded artifact."""
+        from assay.core.storage import resolve_uri_to_local
+
+        experiment = self.client.get_experiment_by_name(UPLOADS_EXPERIMENT)
+        experiment_id = (
+            experiment.experiment_id
+            if experiment is not None
+            else self.client.create_experiment(
+                UPLOADS_EXPERIMENT, artifact_location=self.settings.mlflow_artifact_root
+            )
+        )
+        run = self.client.create_run(
+            experiment_id,
+            run_name=f"upload-{name}",
+            tags={"assay.model": name, "assay.source": "upload"},
+        )
+        try:
+            self.client.log_artifact(run.info.run_id, str(resolve_uri_to_local(artifact_uri)))
+        except Exception:
+            self.client.set_terminated(run.info.run_id, status="FAILED")
+            raise
+        self.client.set_terminated(run.info.run_id)
+        return run.info.run_id
+
     def _to_model(self, mv) -> ModelVersion:
         tags = _tags(mv)
         params = json.loads(tags.get("assay.params", "{}") or "{}")
@@ -147,7 +201,7 @@ class MLflowModelRegistry(ModelRegistry):
             stage=ModelStage(tags.get(STAGE_TAG, ModelStage.DEVELOPMENT.value)),
             status=ModelStatus(tags.get(STATUS_TAG, ModelStatus.READY.value)),
             run_id=mv.run_id,
-            artifact_uri=mv.source or "",
+            artifact_uri=tags.get(ARTIFACT_URI_TAG) or mv.source or "",
             dataset_version=tags.get("assay.dataset_version"),
             dataset_hash=tags.get("assay.dataset_hash"),
             git_commit=tags.get("assay.git_commit", "unknown"),
@@ -209,11 +263,21 @@ class MLflowModelRegistry(ModelRegistry):
             all_tags["assay.dataset_hash"] = dataset_hash
         if created_by:
             all_tags["assay.created_by"] = created_by
+        all_tags[ARTIFACT_URI_TAG] = artifact_uri
+
+        try:
+            source, run_id = self._mlflow_source(name, artifact_uri, run_id)
+        except Exception as exc:
+            raise RegistryError(
+                f"could not give MLflow a copy of the artifact: {exc}",
+                model=name,
+                artifact_uri=artifact_uri,
+            ) from exc
 
         try:
             created = self.client.create_model_version(
                 name=name,
-                source=artifact_uri,
+                source=source,
                 run_id=run_id,
                 tags=all_tags,
                 description=description,
