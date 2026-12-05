@@ -29,7 +29,7 @@ training:
 
 tuning:
   enabled: true
-  backend: local_random            # sagemaker needs FMOPS_AWS__ENABLED=true
+  backend: local_random            # sagemaker needs ASSAY_AWS__ENABLED=true
   max_trials: 8                    # a 0.5 vCPU task; SageMaker scales this out
   metric: roc_auc
 
@@ -47,9 +47,9 @@ approval:
   require_manual_approval: true    # every promotion needs POST .../approve
 
 deployment:
-  provider: local                  # sagemaker: FMOPS_DEPLOYMENT__PROVIDER + AWS enabled
+  provider: local                  # sagemaker: ASSAY_DEPLOYMENT__PROVIDER + AWS enabled
   strategy: blue_green             # canary and shadow are available per deployment
-  endpoint_name: fmops-loan-default-prod
+  endpoint_name: assay-loan-default-prod
   canary_steps: [10, 25, 50, 100]
   canary_step_seconds: 60
   canary_min_requests_per_step: 20
@@ -109,13 +109,15 @@ aws:
 tracking:
   backend: local
   registry_backend: local
-  experiment_name: fmops-production
+  experiment_name: assay-production
 
 security:
+  auth_backend: api_key            # keys arrive only via ASSAY_SECURITY__API_KEYS, each with a role
+  anonymous_read: true             # the console and reads stay open; every write needs a key
   audit_log_enabled: true
   cors_allow_origins: []
   max_batch_rows: 500
-  allow_model_upload: false
+  allow_model_upload: false        # loading an uploaded pickle runs code; needs the upload token
 
 server:
   port: 8000

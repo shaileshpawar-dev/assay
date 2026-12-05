@@ -11,14 +11,14 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from app.automl.profiler import infer_problem_type, profile_frame
-from app.automl.recommend import (
+from assay.automl.profiler import infer_problem_type, profile_frame
+from assay.automl.recommend import (
     default_selection,
     primary_metric_for,
     recommend_candidates,
     supported_problem_types,
 )
-from app.automl.runner import Candidate, rank_candidates
+from assay.automl.runner import Candidate, rank_candidates
 
 RNG = np.random.default_rng(0)
 
@@ -217,7 +217,7 @@ def test_unsupported_problem_types_offer_no_usable_candidate():
 
 
 def test_only_installed_algorithms_are_offered():
-    from app.training.model_factory import available_algorithms
+    from assay.training.model_factory import available_algorithms
 
     installed = {k for k, v in available_algorithms().items() if v}
     recs = recommend_candidates(profile_frame(_binary_frame(1000)), "binary_classification")
@@ -311,7 +311,7 @@ def test_run_settings_never_list_a_column_the_splitter_drops(settings):
     ColumnTransformer asks for a column that is no longer in the frame and
     every candidate dies at fit time.
     """
-    from app.data.contract import contract_for_target
+    from assay.data.contract import contract_for_target
 
     frame = _binary_frame(300)
     frame["opened_at"] = pd.date_range("2024-01-01", periods=300).astype(str)
@@ -327,7 +327,7 @@ def test_run_settings_never_list_a_column_the_splitter_drops(settings):
 
 
 def test_run_settings_do_not_mutate_the_global_configuration(settings):
-    from app.data.contract import contract_for_target
+    from assay.data.contract import contract_for_target
 
     before = settings.data.target_column
     before_features = list(settings.data.feature_columns)
@@ -338,12 +338,24 @@ def test_run_settings_do_not_mutate_the_global_configuration(settings):
 
 def test_all_candidates_failed_error_summarization(settings):
     """When all candidates fail, the run error must summarize the actual candidate errors."""
-    from app.automl.runner import Candidate
+    from assay.automl.runner import Candidate
 
     candidates = [
-        Candidate("logistic_regression", status="failed", error="data validation failed: duplicate_row_fraction_below_limit"),
-        Candidate("random_forest", status="failed", error="data validation failed: duplicate_row_fraction_below_limit"),
-        Candidate("hist_gradient_boosting", status="failed", error="data validation failed: duplicate_row_fraction_below_limit"),
+        Candidate(
+            "logistic_regression",
+            status="failed",
+            error="data validation failed: duplicate_row_fraction_below_limit",
+        ),
+        Candidate(
+            "random_forest",
+            status="failed",
+            error="data validation failed: duplicate_row_fraction_below_limit",
+        ),
+        Candidate(
+            "hist_gradient_boosting",
+            status="failed",
+            error="data validation failed: duplicate_row_fraction_below_limit",
+        ),
     ]
     unique_errors = []
     for c in candidates:

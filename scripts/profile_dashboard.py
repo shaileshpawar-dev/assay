@@ -3,7 +3,7 @@
 Attributes wall-clock time to the layers that could plausibly own it, so an
 optimisation decision rests on a measurement rather than an intuition:
 
-    database        SQL executed through app.core.db.Database
+    database        SQL executed through assay.core.db.Database
     mlflow          anything routed through the MLflow tracker/registry adapters
     filesystem      open(), scandir(), listdir(), stat(), glob()
     model loading   ModelCache._load (deserialise + materialise artifacts)
@@ -147,7 +147,7 @@ class Instrument:
 
     # -- lifecycle ----------------------------------------------------------- #
     def __enter__(self) -> Instrument:
-        from app.core.db import Database, get_database
+        from assay.core.db import Database, get_database
 
         # Statement count comes from sqlite itself, which fires once per
         # statement actually executed -- the only number that can prove or
@@ -167,7 +167,7 @@ class Instrument:
         for method in ("execute", "executemany", "query", "query_one", "scalar"):
             self._patch(Database, method, self._timed("database"))
 
-        from app.deployment.model_cache import ModelCache
+        from assay.deployment.model_cache import ModelCache
 
         self._patch(ModelCache, "_load", self._timed("model_loading"))
 
@@ -213,7 +213,7 @@ class Instrument:
 # ---------------------------------------------------------------------------- #
 def build_after() -> dict:
     """The shipped path: live performance computed once and shared."""
-    from app.api.routes.dashboard import dashboard_data
+    from assay.api.routes.dashboard import dashboard_data
 
     return dashboard_data()
 
@@ -226,7 +226,7 @@ def build_before() -> dict:
     they used to do. Calling them that way reproduces the duplicated work
     without reverting the commit.
     """
-    from app.api.routes import dashboard as d
+    from assay.api.routes import dashboard as d
 
     payload: dict = {"service": {}}
     payload["model"] = d._safe(d._model_section, "model")
@@ -273,7 +273,7 @@ def median(values: list[float]) -> float:
 # ---------------------------------------------------------------------------- #
 def warm() -> None:
     """Reach steady state: model in cache, lazy imports done, sampler primed."""
-    from app.monitoring.resource_monitor import get_resource_monitor
+    from assay.monitoring.resource_monitor import get_resource_monitor
 
     get_resource_monitor().sample()
     for _ in range(3):
@@ -281,7 +281,7 @@ def warm() -> None:
 
 
 def section_breakdown() -> None:
-    from app.api.routes import dashboard as d
+    from assay.api.routes import dashboard as d
 
     print("\n  per-section (steady state, shipped path):")
     total = 0.0
@@ -312,7 +312,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--runs", type=int, default=20)
     args = parser.parse_args(argv)
 
-    from app.core.logging import configure_from_settings
+    from assay.core.logging import configure_from_settings
 
     configure_from_settings(force=True)
     import logging

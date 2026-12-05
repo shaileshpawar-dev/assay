@@ -7,6 +7,7 @@ header validation, token leak prevention, non-ASCII input safety, and evaluation
 from __future__ import annotations
 
 import json
+
 import joblib
 import pytest
 from sklearn.linear_model import LogisticRegression
@@ -23,7 +24,9 @@ def dummy_model_bytes(tmp_path):
     return path.read_bytes()
 
 
-def test_upload_without_token_rejected_in_production(api_client, settings, monkeypatch, dummy_model_bytes):
+def test_upload_without_token_rejected_in_production(
+    api_client, settings, monkeypatch, dummy_model_bytes
+):
     """1. Upload without a token is rejected when uploads require a token."""
     monkeypatch.setattr(settings.security, "allow_model_upload", False)
     monkeypatch.setattr(settings.security, "model_upload_token", "demo_secret_token_123")
@@ -34,10 +37,15 @@ def test_upload_without_token_rejected_in_production(api_client, settings, monke
         headers={"X-File-Name": "small_model.joblib"},
     )
     assert response.status_code == 403
-    assert "Pretrained model upload is disabled in production" in response.json()["error"]["message"]
+    assert (
+        "Pretrained model upload is disabled in production"
+        in response.json()["error"]["message"]
+    )
 
 
-def test_upload_with_incorrect_token_rejected(api_client, settings, monkeypatch, dummy_model_bytes):
+def test_upload_with_incorrect_token_rejected(
+    api_client, settings, monkeypatch, dummy_model_bytes
+):
     """2. Incorrect token is rejected with 403."""
     monkeypatch.setattr(settings.security, "allow_model_upload", False)
     monkeypatch.setattr(settings.security, "model_upload_token", "demo_secret_token_123")
@@ -51,10 +59,15 @@ def test_upload_with_incorrect_token_rejected(api_client, settings, monkeypatch,
         },
     )
     assert response.status_code == 403
-    assert "Pretrained model upload is disabled in production" in response.json()["error"]["message"]
+    assert (
+        "Pretrained model upload is disabled in production"
+        in response.json()["error"]["message"]
+    )
 
 
-def test_upload_with_correct_token_octet_stream(api_client, settings, monkeypatch, dummy_model_bytes):
+def test_upload_with_correct_token_octet_stream(
+    api_client, settings, monkeypatch, dummy_model_bytes
+):
     """3. Correct X-Upload-Token permits an authorized octet-stream upload."""
     monkeypatch.setattr(settings.security, "allow_model_upload", False)
     monkeypatch.setattr(settings.security, "model_upload_token", "demo_secret_token_123")
@@ -80,7 +93,9 @@ def test_upload_with_correct_token_octet_stream(api_client, settings, monkeypatc
     assert data["version"] == 1
 
 
-def test_upload_with_correct_token_multipart(api_client, settings, monkeypatch, dummy_model_bytes):
+def test_upload_with_correct_token_multipart(
+    api_client, settings, monkeypatch, dummy_model_bytes
+):
     """4. Correct token permits an authorized multipart upload."""
     monkeypatch.setattr(settings.security, "allow_model_upload", False)
     monkeypatch.setattr(settings.security, "model_upload_token", "demo_secret_token_123")
@@ -96,7 +111,9 @@ def test_upload_with_correct_token_multipart(api_client, settings, monkeypatch, 
     assert data["algorithm"] == "uploaded"
 
 
-def test_upload_succeeds_without_token_when_allow_model_upload_true(api_client, settings, monkeypatch, dummy_model_bytes):
+def test_upload_succeeds_without_token_when_allow_model_upload_true(
+    api_client, settings, monkeypatch, dummy_model_bytes
+):
     """5. Upload succeeds without a token only when allow_model_upload permits it."""
     monkeypatch.setattr(settings.security, "allow_model_upload", True)
     monkeypatch.setattr(settings.security, "model_upload_token", "demo_secret_token_123")
@@ -110,7 +127,9 @@ def test_upload_succeeds_without_token_when_allow_model_upload_true(api_client, 
     assert response.json()["name"] == "open_upload_model"
 
 
-def test_success_response_does_not_echo_token(api_client, settings, monkeypatch, dummy_model_bytes):
+def test_success_response_does_not_echo_token(
+    api_client, settings, monkeypatch, dummy_model_bytes
+):
     """6. No response echoes the supplied token."""
     secret = "very_sensitive_custom_token_987654"
     monkeypatch.setattr(settings.security, "allow_model_upload", False)
@@ -126,11 +145,13 @@ def test_success_response_does_not_echo_token(api_client, settings, monkeypatch,
     )
     assert response.status_code == 200
     assert secret not in response.text
-    for hname, hval in response.headers.items():
+    for _name, hval in response.headers.items():
         assert secret not in hval
 
 
-def test_error_response_does_not_echo_token(api_client, settings, monkeypatch, dummy_model_bytes):
+def test_error_response_does_not_echo_token(
+    api_client, settings, monkeypatch, dummy_model_bytes
+):
     """7. Error responses do not echo the supplied token."""
     supplied_token = "attempted_attacker_token_xyz999"
     monkeypatch.setattr(settings.security, "allow_model_upload", False)
@@ -147,12 +168,14 @@ def test_error_response_does_not_echo_token(api_client, settings, monkeypatch, d
     assert response.status_code == 403
     assert supplied_token not in response.text
     assert "server_configured_token_888" not in response.text
-    for hname, hval in response.headers.items():
+    for _name, hval in response.headers.items():
         assert supplied_token not in hval
         assert "server_configured_token_888" not in hval
 
 
-def test_invalid_and_non_ascii_token_does_not_produce_http_500(api_client, settings, monkeypatch, dummy_model_bytes):
+def test_invalid_and_non_ascii_token_does_not_produce_http_500(
+    api_client, settings, monkeypatch, dummy_model_bytes
+):
     """8. Invalid token handling (including non-ASCII / unicode) does not produce HTTP 500."""
     monkeypatch.setattr(settings.security, "allow_model_upload", False)
     monkeypatch.setattr(settings.security, "model_upload_token", "standard_token_123")
@@ -171,7 +194,9 @@ def test_invalid_and_non_ascii_token_does_not_produce_http_500(api_client, setti
     assert response.status_code != 500
 
 
-def test_uploaded_model_metrics_unavailable_until_verified(api_client, settings, monkeypatch, dummy_model_bytes):
+def test_uploaded_model_metrics_unavailable_until_verified(
+    api_client, settings, monkeypatch, dummy_model_bytes
+):
     """9. Uploaded model metrics remain unavailable until verified evaluation takes place."""
     monkeypatch.setattr(settings.security, "allow_model_upload", True)
 
@@ -193,7 +218,9 @@ def test_uploaded_model_metrics_unavailable_until_verified(api_client, settings,
     assert model_data["params"]["client_metrics"] == client_claimed_metrics
 
     # Previewing gate must show evaluation metrics as unavailable / not passed
-    preview = api_client.post(f"/api/v1/models/{model_data['name']}/versions/{model_data['version']}/evaluate-gate").json()
+    preview = api_client.post(
+        f"/api/v1/models/{model_data['name']}/versions/{model_data['version']}/evaluate-gate"
+    ).json()
     assert preview["approval"]["decision"] == "rejected"
 
 

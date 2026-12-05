@@ -123,7 +123,7 @@ def check_tests(audit: Audit, run_tests: bool) -> None:
 
 def check_lint(audit: Audit) -> None:
     proc = audit.run(
-        [audit.python, "-m", "ruff", "check", "app", "pipelines", "scripts", "tests"]
+        [audit.python, "-m", "ruff", "check", "assay", "pipelines", "scripts", "tests"]
     )
     audit.record(
         "2. Lint (ruff)",
@@ -134,7 +134,7 @@ def check_lint(audit: Audit) -> None:
 
 def check_format(audit: Audit) -> None:
     proc = audit.run(
-        [audit.python, "-m", "black", "--check", "app", "pipelines", "scripts", "tests"]
+        [audit.python, "-m", "black", "--check", "assay", "pipelines", "scripts", "tests"]
     )
     summary = (proc.stderr or proc.stdout).strip().splitlines()
     audit.record(
@@ -151,7 +151,7 @@ def check_bandit(audit: Audit) -> None:
             "-m",
             "bandit",
             "-r",
-            "app",
+            "assay",
             "pipelines",
             "-c",
             "pyproject.toml",
@@ -178,7 +178,7 @@ def check_bandit(audit: Audit) -> None:
 
 def check_types(audit: Audit) -> None:
     """mypy. CI treats this as advisory; the audit reports what it actually says."""
-    proc = audit.run([audit.python, "-m", "mypy", "app", "pipelines"], timeout=1800)
+    proc = audit.run([audit.python, "-m", "mypy", "assay", "pipelines"], timeout=1800)
     out = (proc.stdout or proc.stderr).strip().splitlines()
     if proc.returncode == 0:
         audit.record("4b. Types (mypy)", PASS, out[-1] if out else "clean")
@@ -198,7 +198,7 @@ def check_types(audit: Audit) -> None:
 def check_dependencies(audit: Audit) -> None:
     """pip-audit over the declared requirements, not the environment.
 
-    Auditing the environment makes pip-audit try to resolve fmops-platform on
+    Auditing the environment makes pip-audit try to resolve assay-ml on
     PyPI, where it does not exist; it errors out and audits nothing.
     """
     exe = _ROOT / ".venv" / "Scripts" / "pip-audit.exe"
@@ -318,7 +318,7 @@ def check_docker_runtime(audit: Audit, build: bool = False) -> None:
         ("inference", "docker/inference.Dockerfile"),
     ):
         proc = audit.run(
-            ["docker", "build", "-f", dockerfile, "-t", f"fmops/{name}:audit", "."],
+            ["docker", "build", "-f", dockerfile, "-t", f"assay/{name}:audit", "."],
             timeout=2400,
         )
         if proc.returncode != 0:
@@ -331,7 +331,7 @@ def check_docker_runtime(audit: Audit, build: bool = False) -> None:
                 "--rm",
                 "--entrypoint",
                 "sh",
-                f"fmops/{name}:audit",
+                f"assay/{name}:audit",
                 "-c",
                 "id -u",
             ],
@@ -341,22 +341,22 @@ def check_docker_runtime(audit: Audit, build: bool = False) -> None:
         if who == "0":
             audit.record("6b. Docker runtime", FAIL, f"{name} image runs as root")
             return
-        evidence.append(f"fmops/{name}: built, runs as uid {who} (non-root)")
+        evidence.append(f"assay/{name}: built, runs as uid {who} (non-root)")
 
     # Actually serve from the image and probe it, rather than trusting the build.
-    audit.run(["docker", "rm", "-f", "fmops-audit-api"], timeout=120)
+    audit.run(["docker", "rm", "-f", "assay-audit-api"], timeout=120)
     run = audit.run(
         [
             "docker",
             "run",
             "-d",
             "--name",
-            "fmops-audit-api",
+            "assay-audit-api",
             "-p",
             "18080:8000",
             "-e",
-            "FMOPS_ENV=development",
-            "fmops/api:audit",
+            "ASSAY_ENV=development",
+            "assay/api:audit",
         ],
         timeout=180,
     )
@@ -388,7 +388,7 @@ def check_docker_runtime(audit: Audit, build: bool = False) -> None:
             evidence,
         )
     finally:
-        audit.run(["docker", "rm", "-f", "fmops-audit-api"], timeout=120)
+        audit.run(["docker", "rm", "-f", "assay-audit-api"], timeout=120)
 
 
 def check_secrets(audit: Audit) -> None:
@@ -506,14 +506,14 @@ def check_api(audit: Audit) -> None:
 
     result, error = audit.http("/metrics")
     families = (
-        len([ln for ln in result[1].splitlines() if ln.startswith("# HELP fmops_")])
+        len([ln for ln in result[1].splitlines() if ln.startswith("# HELP assay_")])
         if result
         else 0
     )
     audit.record(
         "12. /metrics",
         PASS if families > 20 else FAIL,
-        f"{families} fmops_* metric families exposed",
+        f"{families} assay_* metric families exposed",
     )
 
     result, error = audit.http("/api/v1/dashboard")
@@ -538,15 +538,15 @@ def check_platform(audit: Audit) -> None:
 
     logging.getLogger().setLevel(logging.ERROR)
 
-    from app.core.config import get_settings
-    from app.core.db import get_database
+    from assay.core.config import get_settings
+    from assay.core.db import get_database
 
     settings = get_settings()
     db = get_database()
 
     # 14. MLflow -------------------------------------------------------------- #
     try:
-        from app.tracking.factory import build_tracker
+        from assay.tracking.factory import build_tracker
 
         tracker = build_tracker()
         experiments = tracker.list_experiments()
@@ -562,7 +562,7 @@ def check_platform(audit: Audit) -> None:
 
     # 15. Model registry ------------------------------------------------------ #
     try:
-        from app.registry.factory import get_registry
+        from assay.registry.factory import get_registry
 
         registry = get_registry()
         name = settings.tracking.registered_model_name
@@ -584,7 +584,7 @@ def check_platform(audit: Audit) -> None:
 
     # 16. Drift detection ----------------------------------------------------- #
     try:
-        from app.monitoring.drift import recent_drift_reports
+        from assay.monitoring.drift import recent_drift_reports
 
         reports = recent_drift_reports(limit=10)
         detected = [r for r in reports if r["drift_detected"]]
@@ -608,7 +608,7 @@ def check_platform(audit: Audit) -> None:
 
     # 17/18/19/20. Retraining + champion/challenger --------------------------- #
     try:
-        from app.core.db import loads
+        from assay.core.db import loads
 
         rows = db.query("SELECT * FROM retraining_events ORDER BY created_at DESC")
         decisions = [r["decision"] for r in rows]
@@ -674,8 +674,8 @@ def check_platform(audit: Audit) -> None:
 
     # 22. LLM generation ------------------------------------------------------ #
     try:
-        from app.llmops.client import get_llm_client
-        from app.schemas.llm import LLMGenerateRequest
+        from assay.llmops.client import get_llm_client
+        from assay.schemas.llm import LLMGenerateRequest
 
         response = get_llm_client().generate(
             LLMGenerateRequest(
@@ -706,7 +706,7 @@ def check_platform(audit: Audit) -> None:
 
     # 23. LLM evaluation ------------------------------------------------------ #
     try:
-        from app.llmops.evaluation.runner import EvaluationRunner, compare
+        from assay.llmops.evaluation.runner import EvaluationRunner, compare
 
         runner = EvaluationRunner()
         a = runner.run("support_triage", prompt_version="1.1.0", suite="audit")
@@ -732,7 +732,7 @@ def check_platform(audit: Audit) -> None:
 
     # 24. Token tracking ------------------------------------------------------ #
     try:
-        from app.llmops.token_tracking import get_trace_store
+        from assay.llmops.token_tracking import get_trace_store
 
         store = get_trace_store()
         totals = store.token_totals(30)
@@ -749,8 +749,8 @@ def check_platform(audit: Audit) -> None:
 
     # 25. Cost tracking ------------------------------------------------------- #
     try:
-        from app.llmops.cost import CostCalculator, get_cost_tracker
-        from app.schemas.llm import TokenUsage
+        from assay.llmops.cost import CostCalculator, get_cost_tracker
+        from assay.schemas.llm import TokenUsage
 
         summary = get_cost_tracker().summary()
         calculator = CostCalculator()
@@ -779,7 +779,7 @@ def check_platform(audit: Audit) -> None:
 
     # 26. Safety evaluation --------------------------------------------------- #
     try:
-        from app.llmops.safety.checks import get_safety_screen
+        from assay.llmops.safety.checks import get_safety_screen
 
         screen = get_safety_screen()
         attack = screen.screen_input(
@@ -845,7 +845,7 @@ def check_strategies(audit: Audit) -> None:
 def check_drift_taxonomy(audit: Audit) -> None:
     """30-33: the three measurable drift types, and honesty about the fourth."""
     try:
-        from app.monitoring.drift import recent_drift_reports
+        from assay.monitoring.drift import recent_drift_reports
 
         reports = recent_drift_reports(limit=20)
     except Exception as exc:
@@ -901,7 +901,7 @@ def check_drift_taxonomy(audit: Audit) -> None:
 def check_prompt_versioning(audit: Audit) -> None:
     """34: prompts are versioned and content-addressed."""
     try:
-        from app.llmops.prompts.registry import get_prompt_registry
+        from assay.llmops.prompts.registry import get_prompt_registry
 
         registry = get_prompt_registry()
         names = registry.list_names()
@@ -978,7 +978,7 @@ def check_docs(audit: Audit) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="FMOps production-readiness audit")
+    parser = argparse.ArgumentParser(description="Assay production-readiness audit")
     parser.add_argument("--with-tests", action="store_true")
     parser.add_argument("--with-docker", action="store_true")
     parser.add_argument("--api-url", default=None)
@@ -987,7 +987,7 @@ def main(argv: list[str] | None = None) -> int:
     audit = Audit(api_url=args.api_url)
 
     print("=" * 78)
-    print("  FMOps PRODUCTION-READINESS AUDIT")
+    print("  Assay PRODUCTION-READINESS AUDIT")
     print("=" * 78)
     print("\n-- tooling ------------------------------------------------------")
     check_tests(audit, args.with_tests)

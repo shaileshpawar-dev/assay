@@ -19,19 +19,19 @@ def _module_env():
     """Train and promote one model for the whole module."""
     import os
 
-    os.environ.setdefault("FMOPS_ENV", "test")
+    os.environ.setdefault("ASSAY_ENV", "test")
     yield
 
 
 @pytest.fixture
 def deployed_client(api_client, registry, settings, valid_frame, tmp_path):
     """An API client with a trained, promoted and deployed model behind it."""
-    from app.data.versioning import DatasetRegistry
-    from app.deployment.manager import DeploymentManager
-    from app.schemas.common import DeploymentStrategy, ModelStage
-    from app.schemas.deployment import DeploymentRequest
-    from app.schemas.model import TrainingRequest
-    from app.training.train import train_model
+    from assay.data.versioning import DatasetRegistry
+    from assay.deployment.manager import DeploymentManager
+    from assay.schemas.common import DeploymentStrategy, ModelStage
+    from assay.schemas.deployment import DeploymentRequest
+    from assay.schemas.model import TrainingRequest
+    from assay.training.train import train_model
 
     path = tmp_path / "train.csv"
     valid_frame.to_csv(path, index=False)
@@ -39,7 +39,7 @@ def deployed_client(api_client, registry, settings, valid_frame, tmp_path):
     datasets.manifest_path = tmp_path / "versions.json"
     record = datasets.register(path, use_dvc=False)
 
-    import app.data.versioning as versioning
+    import assay.data.versioning as versioning
 
     versioning._REGISTRY = datasets
     try:
@@ -279,7 +279,7 @@ def test_promotion_cannot_bypass_the_gate_through_the_stage_endpoint(
 
 def test_illegal_stage_transition_is_rejected(deployed_client, settings, registry):
     """The stage machine still rejects moves it does not allow."""
-    from app.schemas.common import ModelStage
+    from assay.schemas.common import ModelStage
 
     client, _ = deployed_client
     name = settings.tracking.registered_model_name
@@ -359,7 +359,7 @@ def test_a_staging_version_can_be_shadowed_but_never_take_live_traffic(
     into Production without ever being compared with the model it replaced --
     a back door around the Production gate. It may only be shadowed.
     """
-    from app.schemas.common import ModelStage
+    from assay.schemas.common import ModelStage
 
     client, result = deployed_client
     name = settings.tracking.registered_model_name
@@ -386,13 +386,13 @@ def test_a_staging_version_can_be_shadowed_but_never_take_live_traffic(
 
 
 def test_the_dashboard_payload_can_be_built_outside_a_request(deployed_client):
-    """``fmops status`` imports this function and calls it directly.
+    """``assay status`` imports this function and calls it directly.
 
     Its parameter defaults to a FastAPI ``Query`` object, which is not a string:
     left unguarded it reached SQLite as a bind parameter and every per-model
     section failed with "type 'Query' is not supported".
     """
-    from app.api.routes.dashboard import dashboard_data
+    from assay.api.routes.dashboard import dashboard_data
 
     data = dashboard_data()
     assert "requests" in data["system"], data["system"]
@@ -437,7 +437,7 @@ def test_a_model_cannot_be_deployed_onto_another_models_endpoint(
     live = registry.get_latest(name)
     response = client.post(
         "/api/v1/deployments",
-        json={"model_version": live.version, "endpoint_name": "fmops-some-other-model"},
+        json={"model_version": live.version, "endpoint_name": "assay-some-other-model"},
     )
     assert response.status_code == 409
     assert "does not belong to" in response.json()["error"]["message"]
@@ -453,9 +453,9 @@ def test_prometheus_metrics_are_exposed(deployed_client, sample_features):
     response = client.get("/metrics")
     assert response.status_code == 200
     body = response.text
-    assert "fmops_predictions_total" in body
-    assert "fmops_prediction_latency_seconds" in body
-    assert "fmops_http_requests_total" in body
+    assert "assay_predictions_total" in body
+    assert "assay_prediction_latency_seconds" in body
+    assert "assay_http_requests_total" in body
 
 
 def test_monitoring_summary(deployed_client, sample_features):
@@ -598,7 +598,8 @@ def test_llm_evaluation_runs_and_compares(api_client):
 def test_dashboard_page_renders(api_client):
     response = api_client.get("/dashboard")
     assert response.status_code == 200
-    assert "FMOps Platform" in response.text
+    assert "<b>Assay</b>" in response.text
+    assert "Release control for models and prompts" in response.text
 
 
 def test_dashboard_data_has_every_section(api_client):
@@ -726,29 +727,29 @@ def test_retraining_trigger_endpoint(api_client):
     assert "checks" in body
     assert body["report"]
 
+
 def test_model_upload(api_client, settings, tmp_path):
     import joblib
     from sklearn.linear_model import LogisticRegression
-    
-    name = 'uploaded_model'
+
+    name = "uploaded_model"
     model = LogisticRegression()
-    model_path = tmp_path / 'model.joblib'
+    model_path = tmp_path / "model.joblib"
     joblib.dump(model, model_path)
-    
-    with model_path.open('rb') as f:
+
+    with model_path.open("rb") as f:
         content = f.read()
-        
+
     response = api_client.post(
-        f'/api/v1/models/{name}/upload',
+        f"/api/v1/models/{name}/upload",
         content=content,
-        headers={'X-File-Name': 'model.joblib'}
+        headers={"X-File-Name": "model.joblib"},
     )
     assert response.status_code == 200
     version = response.json()
-    assert version['name'] == name
-    assert version['version'] == 1
-    assert version['algorithm'] == 'uploaded'
-
+    assert version["name"] == name
+    assert version["version"] == 1
+    assert version["algorithm"] == "uploaded"
 
 
 def test_model_upload_corrupted_cleanup(api_client, settings, tmp_path):
@@ -767,6 +768,7 @@ def test_model_upload_corrupted_cleanup(api_client, settings, tmp_path):
 
 def test_model_upload_with_signature_and_metrics(api_client, settings, tmp_path):
     import json
+
     import joblib
     from sklearn.linear_model import LogisticRegression
 
@@ -813,6 +815,7 @@ def test_model_upload_with_signature_and_metrics(api_client, settings, tmp_path)
 
 def test_model_upload_multipart_and_gate_preview(api_client, settings, tmp_path):
     import json
+
     import joblib
     from sklearn.linear_model import LogisticRegression
 
@@ -878,4 +881,3 @@ def test_model_upload_non_estimator_rejected(api_client, settings, tmp_path):
 
     after_dirs = set(uploads_dir.glob("*")) if uploads_dir.exists() else set()
     assert after_dirs == before_dirs
-

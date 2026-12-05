@@ -25,19 +25,18 @@ docker compose --profile bootstrap up bootstrap    # data + train + promote + de
 | MLflow | http://localhost:5000 | experiments and registry |
 | Prometheus | http://localhost:9090 | metrics + alert rules |
 | Grafana | http://localhost:3000 | dashboards (admin/admin) |
-| MinIO | http://localhost:9001 | S3-compatible, `--profile s3` |
 
-MinIO is worth calling out: it lets the `S3ArtifactStore` code path be genuinely
-exercised locally rather than only asserted about.
+In this stack every model is registered through the MLflow server. MLflow 2.9+
+servers accept a local file as a version's source only from inside the run
+that produced it, so each version points at its run's copy (`runs:/<run_id>`),
+and the platform's own artifact URI, the one serving loads, is kept in the
+`assay.artifact_uri` tag. An uploaded model has no training run, so it gets one
+in the `assay-uploads` experiment.
 
-```bash
-docker compose --profile s3 up -d minio
-export FMOPS_AWS__ENABLED=true \
-       FMOPS_AWS__S3_BUCKET=fmops \
-       AWS_ACCESS_KEY_ID=fmopsadmin \
-       AWS_SECRET_ACCESS_KEY=fmopsadmin123 \
-       AWS_ENDPOINT_URL=http://localhost:9000
-```
+The S3 artifact store, which the AWS deployment will use for every model, has
+no local server. `tests/unit/test_storage_s3.py` runs it against moto's
+in-process S3 on every CI run instead, including a model that is trained into
+S3 and loaded back.
 
 ## Container images
 
@@ -95,10 +94,10 @@ not loaded a model yet.
 ## Deployment strategies
 
 ```bash
-fmops deploy --version 3 --strategy blue_green
-fmops deploy --version 3 --strategy canary
-fmops deploy --version 3 --strategy shadow
-fmops rollback
+assay deploy --version 3 --strategy blue_green
+assay deploy --version 3 --strategy canary
+assay deploy --version 3 --strategy shadow
+assay rollback
 ```
 
 ### Blue/green
@@ -161,8 +160,8 @@ is logged and swallowed, so a broken candidate cannot degrade production.
 ## Rollback
 
 ```bash
-fmops rollback
-fmops rollback --to-version 5 --reason "latency regression"
+assay rollback
+assay rollback --to-version 5 --reason "latency regression"
 curl -X POST localhost:8000/api/v1/deployments/rollback
 ```
 
@@ -196,10 +195,13 @@ endpoints bill per instance-hour and are created by the deployment pipeline
 against an approved model version. Infrastructure and model rollout are separate
 lifecycles.
 
-### ECS / Fargate — what is actually deployed
+### ECS / Fargate — the path the AWS deployment used
 
-This is the path the live deployment uses. The SageMaker path below it is the
-alternative the provider interface supports; it is not what runs today.
+This is how the platform ran on AWS from September to October 2026, as FMOps.
+That deployment has been decommissioned, so the names below (`fmops-dev-*`)
+refer to resources that no longer exist; the Terraform still provisions them
+unchanged. The SageMaker path further down is the alternative the provider
+interface supports; it never served live traffic.
 
 ```
 Internet ──HTTP:80──▶ ALB fmops-dev-alb ──:8000──▶ ECS service fmops-dev-api
@@ -272,8 +274,11 @@ the limitations table in the README.
 
 ```bash
 eval "$(terraform output -raw fmops_env_exports)"
-fmops aws status
+assay aws status
 ```
+
+The Terraform outputs still use the pre-rename `FMOPS_*` names, which Assay
+accepts for one phase alongside `ASSAY_*`.
 
 ### 3. Push images and deploy
 
@@ -283,8 +288,8 @@ SHA=$(git rev-parse --short=7 HEAD)
 docker build -f docker/inference.Dockerfile -t "$ECR_REGISTRY/inference:$SHA" .
 docker push "$ECR_REGISTRY/inference:$SHA"
 
-export FMOPS_DEPLOYMENT__PROVIDER=sagemaker
-export FMOPS_AWS__SAGEMAKER_TRAINING_IMAGE="$ECR_REGISTRY/inference:$SHA"
+export ASSAY_DEPLOYMENT__PROVIDER=sagemaker
+export ASSAY_AWS__SAGEMAKER_TRAINING_IMAGE="$ECR_REGISTRY/inference:$SHA"
 python -m pipelines.deployment_pipeline --strategy canary
 ```
 
@@ -305,17 +310,19 @@ step sequence, a different mechanism.
 the deployment pipeline:
 
 ```bash
-fmops deploy --help          # see terminate
+assay deploy --help          # see terminate
 curl -X POST localhost:8000/api/v1/deployments/terminate
 ```
 
 ## Production checklist
 
 **Configuration**
-- [ ] `FMOPS_ENV=production` (strict gates, manual approval, canary, docs off)
-- [ ] `FMOPS_SECURITY__AUTH_BACKEND=api_key` with generated keys
-- [ ] `FMOPS_SECURITY__CORS_ALLOW_ORIGINS` set to real origins, not `["*"]`
-- [ ] `FMOPS_LOG_FORMAT=json`
+- [ ] `ASSAY_ENV=production` (strict gates, manual approval, canary, docs off)
+- [ ] `ASSAY_SECURITY__API_KEYS` set to generated keys, one per person or
+      service, each with the narrowest role it needs (the production profile
+      already sets `auth_backend: api_key`)
+- [ ] `ASSAY_SECURITY__CORS_ALLOW_ORIGINS` set to real origins, not `["*"]`
+- [ ] `ASSAY_LOG_FORMAT=json`
 - [ ] Secrets from a secret manager, never a file
 
 **Infrastructure**
@@ -340,8 +347,9 @@ curl -X POST localhost:8000/api/v1/deployments/terminate
 
 - No secrets in git; `.gitignore` and a CI check both enforce it
 - Every config dump and log line redacts secrets
-- API key auth with `secrets.compare_digest`; keys are logged only as an
-  8-character hash tag
+- API key auth with `secrets.compare_digest`; every key carries a role
+  (viewer, engineer or approver), and the audit log names the key, or shows an
+  8-character hash tag for an unnamed one, never the key itself
 - Request validation via pydantic with explicit ranges; unknown fields rejected
 - Batch size cap
 - Non-root containers, multi-stage builds, `no-new-privileges`
@@ -356,8 +364,9 @@ curl -X POST localhost:8000/api/v1/deployments/terminate
 
 **Explicitly not implemented**
 
-- **No user identity or RBAC.** `AuthBackend` is a shared-secret interface with a
-  clean seam for OIDC/JWT; there are no users, roles or per-principal scopes.
+- **Roles, but no user identity.** Keys are shared secrets with one of three
+  roles; there are no user accounts, no SSO and no per-resource scopes.
+  `AuthBackend` is the seam for OIDC/JWT.
 - **No rate limiting.** Put an API gateway or reverse proxy in front.
 - **No TLS termination.** The app assumes a load balancer in front of it.
 - **No encryption at rest for the local SQLite database.** On AWS, use RDS with

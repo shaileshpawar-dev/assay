@@ -20,16 +20,16 @@ import argparse
 import sys
 from typing import Any
 
-from app.core.config import Settings, get_settings
-from app.core.exceptions import DataValidationError, FMOpsError
-from app.core.logging import configure_from_settings, get_logger
-from app.core.utils import write_json
-from app.schemas.common import ModelStage
-from app.schemas.model import TrainingRequest
-from app.training.registry import register_and_promote
-from app.training.train import train_model
+from assay.core.config import Settings, get_settings
+from assay.core.exceptions import AssayError, DataValidationError
+from assay.core.logging import configure_from_settings, get_logger
+from assay.core.utils import write_json
+from assay.schemas.common import ModelStage
+from assay.schemas.model import TrainingRequest
+from assay.training.registry import register_and_promote
+from assay.training.train import train_model
 
-logger = get_logger("fmops.pipeline.training")
+logger = get_logger("assay.pipeline.training")
 
 
 def run(
@@ -76,7 +76,7 @@ def run(
         )
         _write(report, report_path)
         return 1, report
-    except FMOpsError as exc:
+    except AssayError as exc:
         logger.error("pipeline.training_failed", extra={"error": exc.message})
         report.update(stage="training", status="failed", error=exc.message)
         _write(report, report_path)
@@ -144,7 +144,7 @@ def _write(report: dict[str, Any], path: str | None) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="FMOps training pipeline")
+    parser = argparse.ArgumentParser(description="Assay training pipeline")
     parser.add_argument("--dataset-version")
     parser.add_argument("--dataset-path")
     parser.add_argument("--algorithm")

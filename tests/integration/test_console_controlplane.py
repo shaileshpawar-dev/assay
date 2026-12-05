@@ -255,7 +255,7 @@ def test_workflow_is_split_and_every_module_is_served(api_client):
 
 def test_metrics_window_uses_the_parameter_the_api_accepts(api_client):
     """window_minutes is the only time parameter monitoring takes."""
-    from app.api.routes import monitoring  # noqa: F401
+    from assay.api.routes import monitoring  # noqa: F401
 
     spec = api_client.get("/openapi.json").json()
     params = spec["paths"]["/api/v1/monitoring/summary"]["get"].get("parameters", [])

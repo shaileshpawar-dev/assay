@@ -2,9 +2,9 @@
 apiVersion: 1
 
 providers:
-  - name: fmops
+  - name: assay
     orgId: 1
-    folder: FMOps
+    folder: Assay
     type: file
     disableDeletion: false
     updateIntervalSeconds: 30

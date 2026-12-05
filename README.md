@@ -1,13 +1,18 @@
-# FMOps — an ML lifecycle platform you can run on your own data
+# Assay — release control for ML models and LLM prompts
 
-Upload a CSV, pick the column to predict, and FMOps takes it through the whole
-operational lifecycle — **validate → profile → train (as a job) → track →
-evaluate → register → gate → approve → deploy → predict → monitor → detect
-drift → retrain on new labels → compare → promote or reject → roll back** —
-with every step persisted, auditable and visible in a web console.
+*Formerly FMOps.* Assay is an MLOps control plane whose core rule is that a model
+reaches live traffic only on evidence: a gate decision, recorded with every check,
+and a human approval where the environment requires one.
 
-It runs on a laptop with no cloud account and no keys. The same code runs on
-AWS (ECS Fargate behind an ALB); see [AWS](#aws).
+Today it runs that rule for classic models. Upload a CSV, pick the column to
+predict, and Assay takes it through the whole operational lifecycle — **validate →
+profile → train (as a job) → track → evaluate → register → gate → approve →
+deploy → predict → monitor → detect drift → retrain on new labels → compare →
+promote or reject → roll back** — with every step persisted, auditable and visible
+in a web console. The [roadmap](docs/ROADMAP.md) extends the same gate to LLM
+prompts and inference endpoints; nothing on it is claimed here until it ships.
+
+It runs on a laptop with Docker and no cloud account; see [Deployment](#deployment).
 
 ```bash
 make setup
@@ -18,13 +23,17 @@ make serve          # http://localhost:8000/dashboard  →  "New ML Project"
 
 ## What it is — and what it is not
 
-FMOps operates **binary classifiers on tabular CSV data**. It is not a general
+Assay operates **binary classifiers on tabular CSV data**. It is not a general
 "any model, any framework" platform, and does not claim to be:
 
 - Models are **scikit-learn pipelines trained inside the platform** (logistic
   regression, random forest, histogram gradient boosting; XGBoost and LightGBM
-  when installed). There is **no upload of arbitrary model files** — the
-  platform never deserialises a pickle it did not produce.
+  when installed).
+- **Pretrained upload** (`.pkl` / `.joblib`) exists but is **off by default**:
+  loading a pickle executes code, so the server accepts one only from a profile
+  that enables uploads or a caller holding the upload token. An uploaded model
+  carries no metrics until it is evaluated here, so self-reported numbers can
+  never carry it through the gate.
 - The target must have **exactly two classes** (`yes`/`no`, `0`/`1`,
   `churned`/`stayed`, …). Regression and multiclass targets are detected and
   refused with the reason, never trained anyway.
@@ -120,17 +129,16 @@ pass (drift → retrain, with no retraining loop).
 | **Retraining** | triggers (drift, performance, volume, schedule) with cooldown; honest training data (base + labelled production rows + optional new dataset); shared-holdout decision; auto-deploy only where configured and never past a required human |
 | **Automation** | scheduled pass: drift scans, retraining triggers, SLO watchdog — claimed via the DB, idempotent, cannot loop |
 | **Console** | Command Center, Models (per-version evaluation, lineage, deployments, observability, audit), Jobs, Predict, Datasets, Training, AutoML, Deployments, Observability, Drift, Retraining, Approvals & Gates, Audit, Runtime, LLMOps, and a guided **New ML Project** workflow |
-| **Security** | API-key auth on every write (constant-time compare), keys never sent to the browser or stored by it, secrets redacted from config/logs, non-root containers |
-| **LLMOps** | provider interface (mock offline; Bedrock/Anthropic/Gemini/OpenAI-compatible adapters), versioned prompts, evaluation with A/B, heuristic safety screen, token/cost accounting |
+| **Security** | API keys with **viewer, engineer and approver** roles (approve, reject and stage moves need an approver); anonymous read-only access for the console; keys compared in constant time, never stored by the browser and redacted from config and logs; the serving process runs as uid 10001 |
 
 ### Partially supported
 
 | Area | The honest scope |
 |---|---|
 | **Job execution** | the worker is a thread in the API process: jobs persist and recover, but training shares the API container's CPU, and a job running during a restart is failed, not resumed |
-| **Production storage** | the live deployment keeps SQLite, datasets and artifacts **inside the container** — a new task revision starts empty (see [Limitations](#limitations)) |
-| **SageMaker / AWS ML services** | a SageMaker deployment provider, tuning backend and model-registry adapter exist; the live deployment does not use them (`deployment.provider=local`, `aws.enabled=false`) |
-| **LLM providers** | real-provider adapters exist; the live deployment runs the deterministic mock, which is not a language model and is labelled as such |
+| **Production storage** | without a mounted volume, SQLite, datasets and artifacts live **inside the container** and are lost on redeploy (see [Limitations](#limitations)) |
+| **SageMaker / AWS ML services** | a SageMaker deployment provider, tuning backend and model-registry adapter exist; no current deployment uses them (`deployment.provider=local`, `aws.enabled=false`) |
+| **LLMOps** | versioned prompts, an evaluation harness, a heuristic safety screen and token/cost accounting run against a **deterministic mock provider by default**, which is not a language model; real-provider adapters exist but are not exercised here. The [roadmap](docs/ROADMAP.md) replaces this layer with a governed gateway |
 | **Explanations** | `explain: true` returns an indicative attribution (recorded global importance, numeric inputs only) — not SHAP, and empty when a version recorded no importances |
 
 ### Not implemented (future work)
@@ -140,8 +148,8 @@ pass (drift → retrain, with no retraining loop).
 - A distributed job system (separate workers, a shared queue on Postgres/SQS).
 - Shared, durable production storage (RDS/EFS/S3-backed state) and more than
   one API replica.
-- TLS on the public endpoint, RBAC/roles, per-caller rate limits, artifact
-  signing.
+- TLS on the public endpoint, user identity beyond shared keys (OIDC/SSO),
+  per-caller rate limits, artifact signing.
 
 ---
 
@@ -200,8 +208,9 @@ over a quiet background, AA contrast in light and dark, opaque panels for
 anyone who asks the OS for reduced transparency.
 
 Writes ask for an API key in a dialog. It can be kept in the tab's memory until
-reload — never in `localStorage`, a cookie or the URL. With `auth_backend: none`
-(local default) no key is asked for.
+reload — never in `localStorage`, a cookie or the URL. An engineer key can do
+everything except approve, reject or move a version between stages, which needs
+an approver key. With `auth_backend: none` (the local default) no key is asked for.
 
 ---
 
@@ -272,10 +281,17 @@ make up                          # optional: + MLflow, Prometheus, Grafana
 | Prometheus | http://localhost:9090 |
 | Grafana | http://localhost:3000 |
 
-Configuration is `configs/<FMOPS_ENV>.yaml` plus `FMOPS_…` environment
+Configuration is `configs/<ASSAY_ENV>.yaml` plus `ASSAY_…` environment
 variables (nested with `__`). Development runs without auth and without manual
-approval; production requires an API key and a human approval for every
-promotion.
+approval; production requires an API key for every write and a human approval
+for every promotion. Keys are a JSON list, each with a role:
+
+```bash
+ASSAY_SECURITY__API_KEYS='[{"key":"...","role":"approver","name":"you"},{"key":"...","role":"engineer","name":"ci"}]'
+```
+
+The pre-rename `FMOPS_*` variables and the `fmops` command still work for one
+phase, with a deprecation warning.
 
 ---
 
@@ -289,8 +305,8 @@ make test-all
 
 | Suite | Tests | Covers |
 |---|---|---|
-| `tests/unit` | 241 | validation, signatures, serving skew, holdout comparison, jobs, drift statistics, approval, stage machine, deployment strategies, rollback, registry, LLMOps |
-| `tests/integration` | 106 | the real FastAPI app on a real database: datasets, training, AutoML, registry, approvals, deployment refusals, prediction, feedback, monitoring, console contracts |
+| `tests/unit` | 272 | validation, signatures, serving skew, holdout comparison, jobs, drift statistics, approval, stage machine, deployment strategies, rollback, registry (including registration through an MLflow server), LLMOps, the S3 artifact store (against moto's in-process S3), rename compatibility, README claims against the configuration |
+| `tests/integration` | 158 | the real FastAPI app on a real database: datasets, training, AutoML, registry, approvals, deployment refusals, prediction, feedback, monitoring, console contracts, role-based access, model upload |
 | `tests/pipeline` | 18 | invalid data produces no model, drift → trigger → retrain, worse-model rejection, better-model promotion, rollback, shadow |
 | `tests/e2e` | 4 | a user's own dataset through the whole lifecycle over HTTP, dataset immutability, promotion on a changed relationship, automation without loops |
 
@@ -306,29 +322,36 @@ same at serving time as in training.
 - **`ci.yml`** (push / PR to `master`, `main`, `develop`) — formatting, lint,
   types, bandit, pip-audit, gitleaks, unit + integration + pipeline + end-to-end
   tests, console syntax checks, a CLI smoke run, three Docker builds with a
-  non-root check and a health probe, trivy, terraform fmt/validate, compose
-  validation.
-- **`cd.yml`** — manual dispatch only; build → ECR → staging → approval →
-  production. It needs AWS OIDC configuration and explains itself when absent.
+  check that the serving process is not root and a health probe, trivy,
+  terraform fmt/validate, compose validation.
+- **`cd.yml`** — manual dispatch only; it deployed to the decommissioned AWS
+  environment (build → ECR → staging → approval → production) and is kept for
+  reference.
 - **`retraining.yml`** — manual dispatch only. Platform state lives in the
   running service, not in a CI runner, so a scheduled CI retrain would train on
   an empty database; the in-service automation pass is the scheduler.
 
 ---
 
-## AWS
+## Deployment
 
-```
-Internet ─ HTTP:80 ─▶ ALB fmops-dev-alb ─▶ ECS Fargate service fmops-dev-api (1 task, 0.5 vCPU / 1 GB)
-                                              uvicorn · job worker · SQLite · local model provider
-```
+Assay runs locally for now: `make serve` for the API and console on their own,
+or `docker compose up -d` for the full stack with MLflow, Prometheus and
+Grafana (see [Local setup](#local-setup)). It will be deployed to AWS later; no
+other hosting is planned.
 
-Live URL: **<http://fmops-dev-alb-1465000684.ap-south-1.elb.amazonaws.com/dashboard>**
-(region `ap-south-1`). Terraform in [`terraform/`](terraform/) describes the
-VPC, ALB, ECS, ECR (immutable tags), S3, IAM (GitHub OIDC), CloudWatch and SNS;
-it is applied by hand, never by CI.
+The image defaults to the production profile: API-key authentication on every
+write, model upload off, and a human approval for every promotion. The Compose
+stack runs it with the development profile instead, so nothing asks for a key
+locally.
 
-What runs there, stated plainly:
+As FMOps, it ran on AWS ECS Fargate in `ap-south-1` from September to October
+2026. That deployment has been decommissioned and its URL no longer resolves;
+[`terraform/`](terraform/) and `.github/workflows/cd.yml` describe it and are
+kept, unapplied, for reference. A deployment's URL and keys belong in its
+platform settings, never in this repository.
+
+What the image runs by default, stated plainly:
 
 | Setting | Value | Meaning |
 |---|---|---|
@@ -339,11 +362,8 @@ What runs there, stated plainly:
 | `security.auth_backend` | `api_key` | every write needs `X-API-Key`; reads are public |
 | `approval.require_manual_approval` | `true` | every promotion needs a human |
 
-`GET /health` reports the git commit the running image was built from. The live
-service can lag this repository: a new revision is deployed deliberately (image
-tagged with the commit SHA, task-definition revision with only the image
-changed, rollback to the previous revision if it does not become healthy) —
-see [docs/deployment.md](docs/deployment.md).
+`GET /health` reports the git commit the running image was built from, so a
+deployment that lags this repository says so.
 
 ---
 
@@ -351,12 +371,12 @@ see [docs/deployment.md](docs/deployment.md).
 
 | Limitation | Why | What production would need |
 |---|---|---|
-| **State is ephemeral** | SQLite, datasets and artifacts are written to the container's temporary filesystem; they are lost on every Railway redeployment | RDS/EFS/S3-backed state |
+| **State is ephemeral without a volume** | SQLite, datasets and artifacts are written to the container's filesystem and lost on redeploy | Postgres and object storage (roadmap Phase 8) |
 | **One task, no autoscaling** | SQLite and in-process routing are not shared across replicas | shared database, then scale out |
 | **Jobs run in the API process** | simplest correct design for one task | separate workers on a shared queue |
-| **No authentication** | API keys were removed to ease access for the presentation | identity provider, per-route authorisation, quotas |
+| **Shared-secret keys, not identity** | API keys with roles are the whole identity model: no SSO, no per-user accounts, no rate limits | an identity provider (OIDC), per-user audit, quotas |
 | **Binary classification on CSV only** | the gate, drift on predictions and live quality are defined over two classes | new estimators, metrics and preprocessing |
-| **Model Deserialization Risk** | uploaded pickle/joblib files can execute arbitrary code upon load; only use trusted files | secure ONNX execution |
+| **Pretrained upload executes code** | loading a pickle or joblib file runs arbitrary code, so uploads are off by default and need the upload token | a safe model format (ONNX with validation) |
 | **/docs and /metrics are public** | inspectable portfolio deployment; secrets redacted | private listener or auth |
 
 What the platform is careful about: concept drift is never inferred from
@@ -370,6 +390,7 @@ recommendations are deterministic rules, not a model choosing models.
 
 | | |
 |---|---|
+| [`ROADMAP.md`](docs/ROADMAP.md) | the phases from here: evidence-bound release control for prompts and endpoints |
 | [`workflow.md`](docs/workflow.md) | the guided New ML Project path, step by step |
 | [`jobs.md`](docs/jobs.md) | jobs, the worker, recovery, cancellation, automation |
 | [`datasets.md`](docs/datasets.md) | upload, content-addressed versions, validation |
@@ -377,7 +398,7 @@ recommendations are deterministic rules, not a model choosing models.
 | [`automl.md`](docs/automl.md) | profiling, target inference, candidate ranking |
 | [`mlops.md`](docs/mlops.md) | registry, gates, retraining |
 | [`monitoring.md`](docs/monitoring.md) | metrics, drift taxonomy, SLOs |
-| [`deployment.md`](docs/deployment.md) | strategies, ECS/Fargate runtime, image tags, security posture |
+| [`deployment.md`](docs/deployment.md) | strategies, container runtime, image tags, security posture (its AWS sections describe the decommissioned deployment) |
 | [`architecture.md`](docs/architecture.md) | interfaces, request path, failure handling |
 | [`llmops.md`](docs/llmops.md) | prompts, providers, evaluation, safety limits, cost |
 | [`troubleshooting.md`](docs/troubleshooting.md) | error codes and what to do |
@@ -385,7 +406,7 @@ recommendations are deterministic rules, not a model choosing models.
 ## Project layout
 
 ```
-app/
+assay/
   api/         FastAPI app, routes, serving, security, console (static/)
   core/        config, logging, database, signature, exceptions, audit
   data/        validation, preprocessing, versioning, data contracts
@@ -399,7 +420,8 @@ app/
   llmops/      providers, prompts, evaluation, safety, cost
 pipelines/     CLI/CI entrypoints with meaningful exit codes
 tests/         unit / integration / pipeline / e2e
-terraform/     AWS infrastructure
+docs/          architecture, operations and the roadmap
+terraform/     the decommissioned AWS deployment, kept for reference
 docker/        api, training, inference images
 ```
 

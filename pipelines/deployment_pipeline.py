@@ -14,16 +14,16 @@ import argparse
 import sys
 from typing import Any
 
-from app.core.config import get_settings
-from app.core.exceptions import FMOpsError
-from app.core.logging import configure_from_settings, get_logger
-from app.core.utils import write_json
-from app.deployment.manager import get_deployment_manager
-from app.registry.factory import get_registry
-from app.schemas.common import DeploymentStrategy, HealthStatus
-from app.schemas.deployment import DeploymentRequest
+from assay.core.config import get_settings
+from assay.core.exceptions import AssayError
+from assay.core.logging import configure_from_settings, get_logger
+from assay.core.utils import write_json
+from assay.deployment.manager import get_deployment_manager
+from assay.registry.factory import get_registry
+from assay.schemas.common import DeploymentStrategy, HealthStatus
+from assay.schemas.deployment import DeploymentRequest
 
-logger = get_logger("fmops.pipeline.deployment")
+logger = get_logger("assay.pipeline.deployment")
 
 
 def run(
@@ -55,7 +55,7 @@ def run(
             force=force,
             actor="pipeline",
         )
-    except FMOpsError as exc:
+    except AssayError as exc:
         logger.error("pipeline.deployment_failed", extra={"error": exc.message})
         report: dict[str, Any] = {
             "status": "failed",
@@ -108,8 +108,8 @@ def run(
 
 def _smoke_test() -> tuple[bool, str]:
     """Score one known-good request through the live serving path."""
-    from app.api.serving import get_prediction_service
-    from app.core.logging import new_request_id
+    from assay.api.serving import get_prediction_service
+    from assay.core.logging import new_request_id
 
     sample = {
         "age": 41.0,
@@ -134,18 +134,20 @@ def _smoke_test() -> tuple[bool, str]:
     except Exception as exc:
         return False, f"smoke request raised: {exc}"
 
-    if not 0.0 <= response.probability <= 1.0:
-        return False, f"probability out of range: {response.probability}"
+    probability = response.probability
+    if probability is not None and not 0.0 <= probability <= 1.0:
+        return False, f"probability out of range: {probability}"
     if response.prediction not in (0, 1):
         return False, f"prediction was not binary: {response.prediction}"
+    scored = f"p={probability:.4f}" if probability is not None else "class only"
     return True, (
-        f"scored v{response.model_version} p={response.probability:.4f} "
+        f"scored v{response.model_version} {scored} "
         f"in {response.inference_latency_ms:.1f}ms"
     )
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="FMOps deployment pipeline")
+    parser = argparse.ArgumentParser(description="Assay deployment pipeline")
     parser.add_argument("--version", type=int)
     parser.add_argument("--strategy", choices=["blue_green", "canary", "shadow", "direct"])
     parser.add_argument("--force", action="store_true")

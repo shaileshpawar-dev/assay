@@ -2,9 +2,9 @@
   "version": "0.0.1",
   "configurations": [
     {
-      "name": "fmops-api",
+      "name": "assay-api",
       "runtimeExecutable": ".venv/Scripts/python.exe",
-      "runtimeArgs": ["-m", "uvicorn", "app.api.main:app", "--host", "127.0.0.1", "--port", "8000"],
+      "runtimeArgs": ["-m", "uvicorn", "assay.api.main:app", "--host", "127.0.0.1", "--port", "8000"],
       "port": 8000
     }
   ]

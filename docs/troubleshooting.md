@@ -29,11 +29,11 @@ docker compose logs api | jq 'select(.request_id=="a1fc00b523ba4055")'
 **Nothing is deployed and no Production/Staging version exists.**
 
 ```bash
-fmops models          # is anything registered? in what stage?
-fmops status
+assay models          # is anything registered? in what stage?
+assay status
 ```
 
-- No versions at all → `make demo`, or `fmops train && fmops promote`.
+- No versions at all → `make demo`, or `assay train && assay promote`.
 - Versions exist but all in Development → the approval gate rejected them:
   ```bash
   curl -X POST localhost:8000/api/v1/models/loan_default_classifier/versions/1/evaluate-gate
@@ -48,9 +48,9 @@ The registry points at a file that is not there. Usual causes: `artifacts/` was
 deleted, a container has no volume mounted, or S3 credentials are absent.
 
 ```bash
-fmops models
+assay models
 python -c "
-from app.registry.factory import get_registry
+from assay.registry.factory import get_registry
 print(get_registry().get('loan_default_classifier', 1).artifact_uri)"
 ```
 
@@ -91,7 +91,7 @@ at training time is rejected at inference time.
 The pipeline stopped at the gate. **This is the system working.**
 
 ```bash
-fmops data validate --json | jq '.results[] | select(.success==false)'
+assay data validate --json | jq '.results[] | select(.success==false)'
 ```
 
 | Failure | Likely cause |
@@ -113,9 +113,9 @@ recorded version no longer describes the bytes on disk. Register the new file as
 a new version:
 
 ```bash
-fmops data versions
+assay data versions
 python -c "
-from app.data.versioning import get_dataset_registry
+from assay.data.versioning import get_dataset_registry
 print(get_dataset_registry().register('data/raw/loan_default_v1.csv').version)"
 ```
 
@@ -164,7 +164,7 @@ production by `min_improvement`.
 If you genuinely need to deploy it anyway:
 
 ```bash
-fmops deploy --version 3 --force --reason "explain yourself here"
+assay deploy --version 3 --force --reason "explain yourself here"
 ```
 
 `--force` is written to the audit log and logged as
@@ -173,7 +173,7 @@ fmops deploy --version 3 --force --reason "explain yourself here"
 ### `invalid_stage_transition` (409)
 
 You attempted an illegal move (e.g. Development → Production). The response lists
-the legal targets. Promote stepwise, or use `fmops promote` which walks the chain.
+the legal targets. Promote stepwise, or use `assay promote` which walks the chain.
 
 ### `approval_rejected`
 
@@ -186,7 +186,7 @@ or change the threshold deliberately in `configs/<env>.yaml`.
 
 ### `deployment_failed`: "only Staging, Production, Validation versions may be deployed"
 
-The version has not cleared the gate. Run `fmops promote`, or `--force` with a
+The version has not cleared the gate. Run `assay promote`, or `--force` with a
 reason.
 
 ### Canary rolled back
@@ -206,7 +206,7 @@ There is no previous version and nothing archived. Deploy a specific version
 explicitly:
 
 ```bash
-fmops rollback --to-version 2
+assay rollback --to-version 2
 ```
 
 ### Endpoint health shows `routing_configured: false`
@@ -226,17 +226,17 @@ curl localhost:8000/api/v1/deployments/current
 ### `insufficient_data`: drift scan needs more rows
 
 ```bash
-fmops simulate --rows 500 --label-fraction 0.3
-fmops drift scan
+assay simulate --rows 500 --label-fraction 0.3
+assay drift scan
 ```
 
-Or lower `FMOPS_DRIFT__MIN_SAMPLES` — but below ~1000 rows PSI on a 10-bin
+Or lower `ASSAY_DRIFT__MIN_SAMPLES` — but below ~1000 rows PSI on a 10-bin
 histogram is mostly noise.
 
 ### Drift detected but the retraining trigger does not fire
 
 ```bash
-fmops retrain --check-only
+assay retrain --check-only
 ```
 
 Look for `suppressed_by_cooldown`. After a retraining event, automatic triggers
@@ -244,7 +244,7 @@ are suppressed for `cooldown_minutes` (60 by default, 360 in production). Force
 past it deliberately:
 
 ```bash
-fmops retrain --force
+assay retrain --force
 ```
 
 ### Concept drift always says `unavailable`
@@ -301,7 +301,7 @@ The safety screen blocked the request. `details.findings` names the checks. To
 screen without blocking:
 
 ```bash
-FMOPS_LLM__SAFETY_BLOCK_ON_VIOLATION=false
+ASSAY_LLM__SAFETY_BLOCK_ON_VIOLATION=false
 ```
 
 Note the screen both over- and under-reports; see the limitations in
@@ -322,7 +322,7 @@ The model is not in the price table. Look for `cost.model_not_priced` in the
 logs — it names the model. Add it:
 
 ```bash
-FMOPS_LLM__PRICING='{"my-model":{"input":1.0,"output":5.0}}'
+ASSAY_LLM__PRICING='{"my-model":{"input":1.0,"output":5.0}}'
 ```
 
 ### `compare()` refuses two evaluations
@@ -344,18 +344,18 @@ also matches the production RDS shape. If you overrode `tracking_uri` with a
 
 The platform falls back to the local tracker and logs an ERROR naming the impact
 ("runs will NOT appear in MLflow for this session"). Runs still complete. Fix the
-tracking URI, or set `FMOPS_TRACKING__BACKEND=local` deliberately.
+tracking URI, or set `ASSAY_TRACKING__BACKEND=local` deliberately.
 
 ### `database is locked`
 
 SQLite serialises writes. Under concurrent load from multiple API workers this
-surfaces. Reduce `FMOPS_SERVER__WORKERS` to 1, or move to Postgres — see
+surfaces. Reduce `ASSAY_SERVER__WORKERS` to 1, or move to Postgres — see
 [`deployment.md`](deployment.md).
 
 ### AWS: `provider_unavailable` or `configuration_error`
 
 ```bash
-fmops aws status
+assay aws status
 ```
 
 Reports whether boto3 is installed, whether credentials resolve, the account id,
@@ -366,17 +366,17 @@ and which settings are missing.
 ## Diagnostics
 
 ```bash
-fmops status                                  # everything at a glance
-fmops config                                  # effective config, secrets redacted
+assay status                                  # everything at a glance
+assay config                                  # effective config, secrets redacted
 curl localhost:8000/health | jq               # per-component health
 curl localhost:8000/api/v1/dashboard | jq     # the full dashboard payload
 curl localhost:8000/api/v1/audit | jq         # who changed what
 curl localhost:8000/api/v1/alerts | jq
-curl localhost:8000/metrics | grep fmops_
+curl localhost:8000/metrics | grep assay_
 
 # Reproduce a specific model version
 python -c "
-from app.registry.factory import get_registry
+from assay.registry.factory import get_registry
 v = get_registry().get('loan_default_classifier', 3)
 print('dataset :', v.dataset_version, v.dataset_hash)
 print('commit  :', v.git_commit)

@@ -6,7 +6,7 @@ Training a model is a bounded task. *Operating* one is not: the data shifts, the
 model decays, someone needs to decide whether the new version is actually better,
 and when it is not, someone needs to notice before customers do.
 
-FMOps is the machinery around the model. The model itself is deliberately
+Assay is the machinery around the model. The model itself is deliberately
 ordinary — a gradient-boosted classifier over tabular loan applications — because
 the interesting engineering is everywhere else.
 
@@ -143,11 +143,11 @@ adapter that genuinely calls AWS. Neither impersonates the other.
 Switching is configuration, not code:
 
 ```bash
-FMOPS_AWS__ENABLED=true \
-FMOPS_AWS__S3_BUCKET=my-bucket \
-FMOPS_DEPLOYMENT__PROVIDER=sagemaker \
-FMOPS_TRACKING__REGISTRY_BACKEND=mlflow \
-fmops deploy --version 7 --strategy canary
+ASSAY_AWS__ENABLED=true \
+ASSAY_AWS__S3_BUCKET=my-bucket \
+ASSAY_DEPLOYMENT__PROVIDER=sagemaker \
+ASSAY_TRACKING__REGISTRY_BACKEND=mlflow \
+assay deploy --version 7 --strategy canary
 ```
 
 ### Why native validation and drift engines?
@@ -243,7 +243,7 @@ claims a version is live when it is not.
 
 ## State
 
-Operational state lives in SQLite (`artifacts/state/fmops.db`): model versions
+Operational state lives in SQLite (`artifacts/state/assay.db`): model versions
 and their transition history, deployments and events, the inference log, ground
 truth, drift reports, alerts, retraining events, LLM traces and evaluations, and
 the audit log.
@@ -251,7 +251,7 @@ the audit log.
 SQLite because it needs no server and behaves identically on a laptop and in a
 container with a mounted volume. Every table is reached through a repository
 class in its owning module, so moving to Postgres/RDS means replacing one class
-(`app/core/db.py:Database`) rather than hunting SQL across the codebase.
+(`assay/core/db.py:Database`) rather than hunting SQL across the codebase.
 
 **Known limitation:** SQLite serialises writes. It is fine for a single API
 process and the traffic volumes this platform is demonstrated at; a multi-replica
@@ -338,7 +338,7 @@ must not affect the caller, and it is always logged with its impact.
 ## Repository layout
 
 ```
-app/
+assay/
   core/        config, logging, exceptions, database, storage, audit
   data/        generator, validation, preprocessing, versioning
   training/    train, evaluate, tuning, model factory, approval, registry helpers
