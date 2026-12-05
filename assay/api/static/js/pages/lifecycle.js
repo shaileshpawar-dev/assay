@@ -246,26 +246,49 @@ function deployCols(name){
 /* ==========================================================================
  * Approvals & Gates
  *
- * The configured policy, the versions waiting for a human, and every gate
- * decision the platform has recorded -- automated verdicts and sign-offs
- * alike, with the checks, the comparison basis and who decided.
+ * The policy the gate decides under, the versions waiting for a human, and
+ * every gate decision the platform has recorded -- automated verdicts and
+ * sign-offs alike, with the checks, the comparison basis, the policy each was
+ * made under, and who decided.
  * ========================================================================== */
-PAGES.gates = {
-  title: "Approvals & Gates",
-  intro: "The policy every model must clear, the versions waiting for a human decision, "
-       + "and the recorded history of every gate decision.",
-  async render(){
-    const r = await loadAll({
-      cfg: "/api/v1/config",
-      pending: "/api/v1/models/pending",
-      decisions: "/api/v1/models/decisions?limit=60",
-    }, 8000);
-    if(!r.cfg.ok) return errorState(r.cfg.error, "gates");
-    const ap = r.cfg.data.approval || {};
-    const gated = t => typeof ap[t] === "number" && ap[t] > 0;
-    const rows = [["F1","min_f1"],["ROC-AUC","min_roc_auc"],["Precision","min_precision"],["Recall","min_recall"]];
 
-    const policy = card("Policy", `
+/* A decision names the policy it was made under: a registered version, the
+   policy derived from the profile, or thresholds a caller passed explicitly.
+   Decisions recorded before policies existed name none. */
+function policyHref(name, version){
+  return `#/registry/policy/${encodeURIComponent(name)}/${encodeURIComponent(version)}`;
+}
+function policyLabel(p){
+  if(!p) return null;
+  return p.source === "registered" ? `${p.name} v${p.version}` : p.source;
+}
+function policyCell(p){
+  if(!p) return `<span class="dim" title="recorded before decisions named their policy">&mdash;</span>`;
+  if(p.source === "registered"){
+    return `<a class="mono" title="${esc(p.digest)}" href="${esc(policyHref(p.name, p.version))}">`
+      + `${esc(p.name)} v${esc(p.version)}</a>`;
+  }
+  return `<span title="${esc(p.digest)}">${badge(p.source, "mute")}</span>`;
+}
+
+/* The thresholds the gate applies now, read from the policy in force -- not
+   from a second copy of the configuration that could disagree with it. */
+function gatePolicyCard(active){
+  const ap = active.thresholds || {};
+  const gated = t => typeof ap[t] === "number" && ap[t] > 0;
+  const rows = [["F1","min_f1"],["ROC-AUC","min_roc_auc"],["Precision","min_precision"],["Recall","min_recall"]];
+  const registered = active.source === "registered";
+  const digest = String(active.digest || "").slice(0, 19);
+  const off = ap.enabled === false ? `<p style="margin:0 0 14px">${badge("automated checks off", "bad", true)}
+      This policy turns the automated gate off: every candidate is approved without the checks
+      below, which are shown as recorded, not as applied.</p>` : "";
+  const origin = registered
+    ? `Thresholds come from version ${int(active.version)} of the registered policy
+       <span class="mono">${esc(active.name)}</span>.`
+    : `No policy named <span class="mono">default</span> is registered, so the gate decides under the
+       policy derived from this environment's profile; registering one changes the bar from the
+       next decision on.`;
+  return card("Policy", `${off}
       <div class="grid g4">${rows.map(([label, t]) =>
         kpi(label, gated(t) ? `≥ ${num(ap[t], 2)}` : `<span class="dim">no minimum</span>`)).join("")}</div>
       <div class="grid g4" style="margin-top:14px">
@@ -276,11 +299,32 @@ PAGES.gates = {
           `on ${esc(ap.comparison_metric || "the comparison metric")}`)}
         ${kpi("Clean validation", boolBadge(ap.require_clean_validation, "required", "optional"))}
       </div>
-      <p class="dim" style="margin:14px 0 0;font-size:12.5px;max-width:84ch">A threshold of zero gates
-        nothing, so it is shown as "no minimum" rather than a passed check. Thresholds come from
-        configuration and are never relaxed to let a candidate through. Champion and challenger are
-        re-scored on the same held-out rows before a promotion is allowed.</p>`,
-      { sub:"from platform configuration" });
+      <p class="dim" style="margin:14px 0 0;font-size:12.5px;max-width:84ch">${origin} A threshold of
+        zero gates nothing, so it is shown as "no minimum" rather than a passed check. Thresholds are
+        never relaxed to let a candidate through, and every decision below names the policy it was
+        made under. Champion and challenger are re-scored on the same held-out rows before a
+        promotion is allowed.</p>`,
+    { sub: registered ? `${active.name} v${active.version} · ${digest}`
+                      : `derived from the profile · ${digest}`,
+      right: registered
+        ? `<a class="btn sm" href="${esc(policyHref(active.name, active.version))}">Open in the registry</a>`
+        : `<a class="btn sm" href="#/registry">Artifact Registry</a>` });
+}
+
+PAGES.gates = {
+  title: "Approvals & Gates",
+  intro: "The policy every model must clear, the versions waiting for a human decision, "
+       + "and the recorded history of every gate decision.",
+  async render(){
+    const r = await loadAll({
+      policies: "/api/v1/policies",
+      pending: "/api/v1/models/pending",
+      decisions: "/api/v1/models/decisions?limit=60",
+    }, 8000);
+    /* A policy record that fails its digest check stops the gate. The page says
+       so in place, and still shows what is waiting and what was decided. */
+    const policy = r.policies.ok ? gatePolicyCard(r.policies.data.active)
+      : card("Policy", unavailable(`The gate's policy could not be read: ${r.policies.error}`));
 
     const pending = r.pending.ok ? r.pending.data.versions : null;
     const waiting = card("Waiting for a decision", pending === null
@@ -302,14 +346,15 @@ PAGES.gates = {
     const history = card("Gate decisions", decisions === null
       ? unavailable("The decision record could not be read.")
       : decisions.length ? table([
-          { label:"When", render:d => when(d.created_at) },
-          { label:"Model", render:d => `<a href="#/models/${encodeURIComponent(d.model_name)}">${esc(d.model_name)}</a>` },
-          { label:"Version", render:d => `<a class="mono" href="#/models/${encodeURIComponent(d.model_name)}/${d.model_version}?tab=evaluation">v${int(d.model_version)}</a>` },
-          { label:"Decision", render:d => runStatusBadge(d.decision) },
-          { label:"By", render:d => `${esc(d.source)} <span class="dim">${esc(d.actor || "")}</span>` },
-          { label:"Compared on", render:d => d.comparison && d.comparison.basis
+          { label:"When", sort:d => d.created_at || "", render:d => when(d.created_at) },
+          { label:"Model", sort:d => d.model_name, render:d => `<a href="#/models/${encodeURIComponent(d.model_name)}">${esc(d.model_name)}</a>` },
+          { label:"Version", text:d => `v${d.model_version}`, render:d => `<a class="mono" href="#/models/${encodeURIComponent(d.model_name)}/${d.model_version}?tab=evaluation">v${int(d.model_version)}</a>` },
+          { label:"Decision", sort:d => d.decision, render:d => runStatusBadge(d.decision) },
+          { label:"By", text:d => `${d.source || ""} ${d.actor || ""}`, render:d => `${esc(d.source)} <span class="dim">${esc(d.actor || "")}</span>` },
+          { label:"Policy", sort:d => policyLabel(d.policy), render:d => policyCell(d.policy) },
+          { label:"Compared on", text:d => d.comparison && d.comparison.basis, render:d => d.comparison && d.comparison.basis
               ? badge(String(d.comparison.basis).replace(/_/g," "), d.comparison.basis === "shared_holdout" ? "info" : "mute") : NA },
-          { label:"Reason", render:d => `<span class="dim">${esc(String(d.reason || "").slice(0, 140))}</span>` },
+          { label:"Reason", text:d => d.reason, render:d => `<span class="dim">${esc(String(d.reason || "").slice(0, 140))}</span>` },
         ], decisions, { id:"gate-decisions", filter:"Filter decisions", empty:"" })
         : emptyState("No gate decision has been recorded yet."),
       { flush:!!(decisions && decisions.length), sub:"recorded by /api/v1/models/decisions" });

@@ -64,7 +64,7 @@ Design: [artifacts.md](artifacts.md).
 - [x] Policies: pydantic-validated YAML, versioned and digested; the gate reads the active policy, and every profile decides as before
 - [x] New SQL is dialect-neutral, guarded by a test
 - [x] Property tests: one changed byte gives a new digest; identical content gives the same digest
-- [ ] A prompt version and a model version list side by side in one registry view
+- [x] A prompt version and a model version list side by side in one registry view
 
 ## Out of scope
 

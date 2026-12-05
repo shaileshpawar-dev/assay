@@ -29,8 +29,8 @@ const NAV = [
       ["monitoring","Observability","activity"], ["drift","Drift","wave"],
       ["retraining","Retraining","refresh"] ] },
   { group:"Govern", items:[
-      ["gates","Approvals & Gates","shieldOk"], ["audit","Audit","list"],
-      ["runtime","Runtime","server"] ] },
+      ["registry","Artifact Registry","box"], ["gates","Approvals & Gates","shieldOk"],
+      ["audit","Audit","list"], ["runtime","Runtime","server"] ] },
   { group:"LLMOps", items:[
       ["llm-overview","Overview","message"], ["llm-prompts","Prompts","fileText"],
       ["llm-evals","Evaluations","checkSq"], ["llm-cost","Tokens & Cost","coins"],

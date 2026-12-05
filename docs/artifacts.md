@@ -250,7 +250,12 @@ start from the policy in force:
 
 Models are not registered here: training and upload register them, and the
 registry view reads them from the model registry. On the command line,
-`assay artifacts list [--kind ...]` prints the same view.
+`assay artifacts list [--kind ...]` prints the same view; in the console,
+**Artifact Registry** (`#/registry`) shows it, with each version's digest,
+content and history, a golden set's first items checked against their split
+digests, and a policy's YAML with whether the gate decides under it.
+**Approvals & Gates** reads its thresholds from `GET /api/v1/policies` -- the
+policy in force -- and names the policy of every decision it lists.
 
 ## Tests
 
@@ -265,7 +270,9 @@ registry view reads them from the model registry. On the command line,
   each policy field mapped to the gate field of the same meaning, and the
   dialect guard.
 - Integration: endpoints, roles, audit records, and one registry view that
-  lists a model version and a prompt version together.
+  lists a model version and a prompt version together; the console's registry
+  page reads `/api/v1/artifacts`, and its Gates page reads the policy in force
+  rather than the profile.
 
 ## Deferred
 

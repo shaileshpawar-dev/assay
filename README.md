@@ -128,7 +128,7 @@ pass (drift → retrain, with no retraining loop).
 | **Drift** | per-model data and prediction drift (PSI, Jensen–Shannon, KS/χ²) against the model's own training data; concept drift reported as unavailable without labels |
 | **Retraining** | triggers (drift, performance, volume, schedule) with cooldown; honest training data (base + labelled production rows + optional new dataset); shared-holdout decision; auto-deploy only where configured and never past a required human |
 | **Automation** | scheduled pass: drift scans, retraining triggers, SLO watchdog — claimed via the DB, idempotent, cannot loop |
-| **Console** | Command Center, Models (per-version evaluation, lineage, deployments, observability, audit), Jobs, Predict, Datasets, Training, AutoML, Deployments, Observability, Drift, Retraining, Approvals & Gates, Audit, Runtime, LLMOps, and a guided **New ML Project** workflow |
+| **Console** | Command Center, Models (per-version evaluation, lineage, deployments, observability, audit), Jobs, Predict, Datasets, Training, AutoML, Deployments, Observability, Drift, Retraining, Artifact Registry, Approvals & Gates, Audit, Runtime, LLMOps, and a guided **New ML Project** workflow |
 | **Security** | API keys with **viewer, engineer and approver** roles (approve, reject and stage moves need an approver); anonymous read-only access for the console; keys compared in constant time, never stored by the browser and redacted from config and logs; the serving process runs as uid 10001 |
 
 ### Partially supported
@@ -189,7 +189,7 @@ CONTROL   Command Center · Models · Deployments · Jobs · Incidents
 BUILD     Datasets · Training · AutoML · Experiments
 SERVE     Predict
 OPERATE   Observability · Drift · Retraining
-GOVERN    Approvals & Gates · Audit · Runtime
+GOVERN    Artifact Registry · Approvals & Gates · Audit · Runtime
 LLMOPS    Overview · Prompts · Evaluations · Tokens & Cost · Safety
 ```
 
@@ -202,6 +202,11 @@ LLMOPS    Overview · Prompts · Evaluations · Tokens & Cost · Safety
 - **Predict** builds its form from the serving version's signature, so it works
   for any model trained here, and lets you record the true outcome.
 - **Jobs** lists every job with its live log, cancel and retry.
+- **Artifact Registry** lists models, prompts, golden sets and policies side
+  by side, each version with its digest; a model version without one is shown
+  as pending. **Approvals & Gates** shows the policy the gate decides under,
+  and every decision names the policy it was made under
+  ([docs/artifacts.md](docs/artifacts.md)).
 
 The visual language is a restrained glass surface system: translucent panels
 over a quiet background, AA contrast in light and dark, opaque panels for
@@ -307,7 +312,7 @@ make test-all
 |---|---|---|
 | `tests/unit` | 526 | digests and canonical forms, immutable artifact records, the prompt-template sandbox, golden sets (licences, item schemas, split digests, tamper checks), policies (every profile decides as before under its derived policy; a registered `default` sets the bar; tampered records stop the gate), the dialect guard on new SQL, validation, signatures, serving skew, holdout comparison, jobs, drift statistics, approval, stage machine, deployment strategies, rollback, registry (including registration through an MLflow server), LLMOps, the S3 artifact store (against moto's in-process S3), rename compatibility, README claims against the configuration |
 | `tests/property` | 17 | Hypothesis: identical content always gives the same digest, one changed byte never does; a prompt template is refused at registration or renders deterministically; a golden set's item order never makes a new version, and any changed item or stored byte is caught |
-| `tests/integration` | 229 | the real FastAPI app on a real database: datasets, training, AutoML, registry, model digests at training and upload, prompt versions, golden sets, policies (YAML registration, decisions that name their policy), approvals, deployment refusals, prediction, feedback, monitoring, console contracts, role-based access, model upload |
+| `tests/integration` | 232 | the real FastAPI app on a real database: datasets, training, AutoML, registry, model digests at training and upload, prompt versions, golden sets, policies (YAML registration, decisions that name their policy), approvals, deployment refusals, prediction, feedback, monitoring, console contracts (including the artifact registry page and the Gates page's policy), role-based access, model upload |
 | `tests/pipeline` | 18 | invalid data produces no model, drift → trigger → retrain, worse-model rejection, better-model promotion, rollback, shadow |
 | `tests/e2e` | 4 | a user's own dataset through the whole lifecycle over HTTP, dataset immutability, promotion on a changed relationship, automation without loops |
 

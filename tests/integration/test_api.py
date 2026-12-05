@@ -667,6 +667,7 @@ def test_dashboard_console_has_every_navigation_section(api_client):
         ("drift", "Drift"),
         ("retraining", "Retraining"),
         # GOVERN
+        ("registry", "Artifact Registry"),
         ("gates", "Approvals & Gates"),
         ("audit", "Audit"),
         ("runtime", "Runtime"),

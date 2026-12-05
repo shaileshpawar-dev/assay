@@ -307,3 +307,61 @@ def test_readiness_503_is_shown_as_a_state_not_a_transport_error(api_client):
     # real 500 or an HTML proxy page cannot be mistaken for an answer.
     assert "throwe;" in src, "getState swallows every error, not just the named ones"
     assert "errorState(" in src, "the generic error path is gone"
+
+
+# --------------------------------------------------------------------------- #
+# The artifact registry and the gate's policy
+# --------------------------------------------------------------------------- #
+def _page_source(body: str, page: str) -> str:
+    """One page object's source, from its registration to its closing brace."""
+    start = body.index(f"PAGES.{page} =")
+    return body[start : body.index("\n};", start)]
+
+
+def test_registry_view_lists_every_kind_from_the_artifacts_api(api_client):
+    """One view for every releasable thing, read from the API, with digests.
+
+    A model version registered before digests existed is shown as pending,
+    never hidden: hiding it would make the registry look complete when it is not.
+    """
+    body = _joined(api_client)
+    assert '["registry","Artifact Registry"' in body
+    page = _page_source(body, "registry")
+    assert '"/api/v1/artifacts"' in page
+    assert "digestCell(" in page
+    start = body.index("function digestCell(")
+    assert 'badge("pending"' in body[start : body.index("\n}", start)]
+
+    listing = api_client.get("/api/v1/artifacts")
+    assert listing.status_code == 200
+    assert {"kinds", "pending", "artifacts"} <= set(listing.json())
+
+
+def test_gates_page_reads_the_policy_the_gate_decides_under(api_client):
+    """The thresholds shown are the policy in force, not a second copy of them.
+
+    The page used to read the profile's approval block from /api/v1/config, so
+    a registered policy would have been in force while the page showed the
+    profile's numbers. Every decision also names the policy it was made under.
+    """
+    body = _joined(api_client)
+    page = _page_source(body, "gates")
+    assert '"/api/v1/policies"' in page
+    assert "/api/v1/config" not in page
+    assert "policyCell(d.policy)" in page
+
+    active = api_client.get("/api/v1/policies").json()["active"]
+    assert {"source", "name", "version", "digest", "thresholds"} <= set(active)
+
+
+def test_every_decision_table_column_can_be_filtered(api_client):
+    """The filter box matches only columns with a sort or text accessor.
+
+    The gate-decision table had none, so typing in its filter hid every row.
+    """
+    page = _page_source(_joined(api_client), "gates")
+    table = page[page.index('card("Gate decisions"') :]
+    columns = re.findall(r'\{ label:"[^"]+",([^\n]*)', table)
+    assert len(columns) == 8
+    for column in columns:
+        assert " sort:" in column or " text:" in column, column
