@@ -106,6 +106,32 @@ class InvalidStageTransitionError(RegistryError):
     http_status = 409
 
 
+# --------------------------------------------------------------------------- #
+# Artifacts (models, prompts, golden sets, policies, ...)
+# --------------------------------------------------------------------------- #
+class ArtifactError(AssayError):
+    """The artifact cannot be recorded as given (bad name, kind or content)."""
+
+    code = "artifact_invalid"
+    http_status = 422
+
+
+class ArtifactNotFoundError(ArtifactError):
+    code = "artifact_not_found"
+    http_status = 404
+
+
+class ArtifactConflictError(ArtifactError):
+    """A recorded version already holds different content.
+
+    Records are immutable: the same kind, name and version can never come to
+    mean other content, which is what lets a decision bind to it.
+    """
+
+    code = "artifact_conflict"
+    http_status = 409
+
+
 class ApprovalRejectedError(AssayError):
     """The candidate model did not clear the configured approval gate."""
 

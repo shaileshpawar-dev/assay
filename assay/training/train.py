@@ -47,6 +47,7 @@ from assay.data.preprocessing import (
 )
 from assay.data.validation import validate_or_raise
 from assay.data.versioning import build_profile, get_dataset_registry
+from assay.registry.artifacts import record_model_version
 from assay.registry.base import ModelRegistry
 from assay.registry.context import check_lineage_compatible
 from assay.registry.factory import get_registry
@@ -410,6 +411,8 @@ def _train_within_run(
             )
             registered_version = model_version.version
             test_eval.model_version = registered_version
+            # The digest that release decisions will bind to (docs/artifacts.md).
+            record_model_version(model_version, model_path)
             tracker.set_tags({"assay.model_version": str(registered_version)})
 
     tracker.log_model_metadata(

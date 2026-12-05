@@ -14,6 +14,8 @@ Makefile, cron and a developer's terminal all drive the platform the same way::
     assay rollback
     assay llm generate --prompt support_summarizer --var ticket_text="..."
     assay llm eval --dataset support_triage --compare 1.0.0 1.1.0
+    assay artifacts list
+    assay artifacts backfill --verify
     assay status
 
 Implemented with argparse so the CLI has no dependency of its own.
@@ -649,6 +651,64 @@ def cmd_aws_status(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# artifacts
+# --------------------------------------------------------------------------- #
+def cmd_artifacts_list(args: argparse.Namespace) -> int:
+    from assay.core.digest import short
+    from assay.registry.artifacts import ArtifactRepository, registry_view
+    from assay.registry.factory import get_registry
+
+    entries = registry_view(ArtifactRepository(), get_registry(), args.kind)
+    if args.json:
+        _out([entry.model_dump(mode="json") for entry in entries], as_json=True)
+        return 0
+    _rule("artifacts")
+    if not entries:
+        print("  nothing registered")
+        return 0
+    print(f"  {'KIND':<16} {'NAME':<28} {'VER':>4}  DIGEST")
+    for entry in entries:
+        digest = short(entry.digest) if entry.digest else "pending (assay artifacts backfill)"
+        print(f"  {entry.kind.value:<16} {entry.name:<28} {entry.version:>4}  {digest}")
+    return 0
+
+
+def cmd_artifacts_backfill(args: argparse.Namespace) -> int:
+    from assay.core.digest import short
+    from assay.registry.artifacts import ArtifactRepository, backfill_models
+    from assay.registry.factory import get_registry
+
+    settings = get_settings()
+    report = backfill_models(
+        ArtifactRepository(),
+        get_registry(),
+        verify=args.verify,
+        dry_run=args.dry_run,
+        scratch_dir=settings.paths.models_dir / "_cache",
+    )
+    if args.json:
+        _out(report.model_dump(mode="json"), as_json=True)
+    else:
+        _rule("artifact backfill" + (" (dry run: nothing recorded)" if args.dry_run else ""))
+        print(f"  recorded   : {len(report.recorded)}")
+        print(f"  verified   : {len(report.verified)}")
+        print(f"  skipped    : {len(report.skipped)} (already digested; --verify re-hashes)")
+        print(f"  unreadable : {len(report.unreadable)}")
+        print(f"  conflicts  : {len(report.conflicts)}")
+        if report.unreadable or report.conflicts:
+            print()
+        for item in report.unreadable:
+            print(f"  unreadable {item['model']}: {item['reason']}")
+        for item in report.conflicts:
+            print(
+                f"  CONFLICT {item['model']}: recorded {short(item['recorded'])}, "
+                f"file now gives {short(item['current'])}"
+            )
+    # A conflict means recorded content changed; an unreadable file is only reported.
+    return 1 if report.conflicts else 0
+
+
+# --------------------------------------------------------------------------- #
 # parser
 # --------------------------------------------------------------------------- #
 def build_parser() -> argparse.ArgumentParser:
@@ -793,6 +853,25 @@ def build_parser() -> argparse.ArgumentParser:
     safety.add_argument("--output", help="model output to screen as well")
     safety.add_argument("--context", help="grounding context")
     safety.set_defaults(func=cmd_llm_safety)
+
+    # artifacts
+    artifacts = sub.add_parser("artifacts", help="content-addressed artifacts and digests")
+    artifacts_sub = artifacts.add_subparsers(dest="subcommand", required=True)
+    alist = artifacts_sub.add_parser("list", help="the newest version of every artifact")
+    alist.add_argument("--kind", help="only this kind: model, prompt, golden_set, policy, ...")
+    alist.set_defaults(func=cmd_artifacts_list)
+    backfill = artifacts_sub.add_parser(
+        "backfill", help="digest model versions registered before digests existed"
+    )
+    backfill.add_argument(
+        "--verify",
+        action="store_true",
+        help="also re-hash versions that have a digest, and report any that changed",
+    )
+    backfill.add_argument(
+        "--dry-run", action="store_true", help="hash and report; record nothing"
+    )
+    backfill.set_defaults(func=cmd_artifacts_backfill)
 
     # meta
     status = sub.add_parser("status", help="platform status summary")

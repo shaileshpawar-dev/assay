@@ -80,7 +80,7 @@ security: ## Static analysis and dependency audit
 # Tests
 # --------------------------------------------------------------------------- #
 .PHONY: test
-test: ## Unit + integration tests (fast)
+test: ## Unit, property and integration tests (fast)
 	$(PYTEST) tests/unit tests/property tests/integration -v
 
 .PHONY: test-unit

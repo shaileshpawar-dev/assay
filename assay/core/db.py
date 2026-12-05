@@ -27,7 +27,7 @@ from assay.core.logging import get_logger
 
 logger = get_logger(__name__)
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
@@ -381,6 +381,34 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS ix_job_logs ON job_logs (job_id, id)",
 )
 
+# Statements added from Phase 1 on. They must run unchanged on Postgres
+# (Phase 8): standard types, no AUTOINCREMENT, no SQLite-only syntax or
+# functions. tests/unit/test_dialect.py holds every statement here to that rule.
+PORTABLE_SCHEMA_STATEMENTS: tuple[str, ...] = (
+    # ---------------- artifacts (v3) --------------------------------------- #
+    # Immutable: rows are inserted and read, never updated or deleted, so a
+    # (kind, name, version) can never come to mean other content. ``content``
+    # holds the exact canonical JSON the digest covers -- TEXT rather than a
+    # JSON column type, which may reorder keys or reformat numbers.
+    """
+    CREATE TABLE IF NOT EXISTS artifacts (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        digest TEXT NOT NULL,
+        content TEXT NOT NULL,
+        metadata TEXT NOT NULL DEFAULT '{}',
+        storage_uri TEXT,
+        parents TEXT NOT NULL DEFAULT '[]',
+        author TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (kind, name, version)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_artifacts_digest ON artifacts (digest)",
+)
+
 
 # Columns added after a table first shipped. ``CREATE TABLE IF NOT EXISTS`` never
 # alters an existing table, so an upgraded deployment would otherwise keep the
@@ -430,7 +458,7 @@ class Database:
     def _initialise(self) -> None:
         with self._write_lock:
             conn = self.connection
-            for statement in SCHEMA_STATEMENTS:
+            for statement in (*SCHEMA_STATEMENTS, *PORTABLE_SCHEMA_STATEMENTS):
                 conn.execute(statement)
             self._migrate_columns(conn)
             conn.execute(

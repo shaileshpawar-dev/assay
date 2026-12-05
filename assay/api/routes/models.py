@@ -27,6 +27,7 @@ from assay.core.audit import audit
 from assay.core.config import get_settings
 from assay.core.exceptions import AssayError, PredictionError
 from assay.core.logging import get_logger, new_request_id
+from assay.registry.artifacts import record_model_version
 from assay.registry.context import endpoint_for, is_reference_model, signature_of
 from assay.registry.factory import get_registry
 from assay.schemas.common import ApprovalDecision, ModelStage, ModelStatus
@@ -726,4 +727,5 @@ async def upload_model(name: str, request: Request) -> ModelVersion:
         cleanup()
         raise HTTPException(500, f"Failed to register uploaded model: {e}") from e
 
+    record_model_version(version, temp_path)
     return version

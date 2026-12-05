@@ -73,6 +73,7 @@ def db(settings, tmp_path):
 def clean_singletons(db):
     """Reset every module-level singleton so tests do not leak state."""
     import assay.api.serving as serving
+    import assay.core.audit as audit_log
     import assay.deployment.base as deployment_base
     import assay.deployment.local_provider as local_provider
     import assay.deployment.manager as manager_module
@@ -103,6 +104,9 @@ def clean_singletons(db):
         (llm_cost, "_TRACKER"),
         (token_tracking, "_STORE"),
         (prompt_registry, "_REGISTRY"),
+        # The audit log caches its database; without this a test's audit rows
+        # land in whichever test database was first in use.
+        (audit_log, "_AUDIT"),
     ]
     for module, attribute in modules:
         setattr(module, attribute, None)

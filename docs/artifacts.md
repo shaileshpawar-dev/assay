@@ -45,14 +45,21 @@ verifiable.
 
 ## Storage
 
-One table, `artifacts`: id, kind, name, version, digest, body, storage URI,
-parent digests, author, created. `(kind, name, version)` is unique and the
-digest is indexed. Rows are immutable: the repository can insert and read,
-nothing else. Registering content whose digest equals the newest version of
-the same name returns that version instead of creating a duplicate.
+One table, `artifacts`: id, kind, name, version, digest, content, metadata,
+storage URI, parent digests, author, created. `content` is the exact canonical
+JSON the digest covers, kept as text: a JSON column type may reorder keys or
+reformat numbers. `(kind, name, version)` is unique and the digest is indexed.
 
-Content too large for a row (model files, golden-set items) lives in the
-artifact store under a content-addressed key, and the row records its URI.
+Rows are immutable: the repository (`assay/registry/artifacts.py`) can insert
+and read, nothing else. Registering content whose digest equals the newest
+version of the same name returns that version instead of creating a duplicate;
+metadata, author and parents are not content, so changing only them changes
+nothing. Content equal to an older version becomes a new version: going back
+is itself an event.
+
+Content too large for a row lives in the artifact store, and the row records
+its URI: a model file where training or upload stored it, golden-set items
+under a content-addressed key.
 
 SQL added from Phase 1 on is dialect-neutral, ready for Postgres in Phase 8:
 standard types, `?` placeholders that the database layer can translate, and no
@@ -63,9 +70,17 @@ test enforces this on the new statements.
 
 The model registry (local and MLflow backends, stages, approvals) keeps its API
 and stays the compatibility view over model versions. Every model version
-registered from Phase 1 on also gets a `model` artifact with its digest.
+registered from Phase 1 on also gets a `model` artifact with its digest,
+recorded under the registry's own version number as soon as training or upload
+registers it. If recording fails, the registration stands, the failure is
+logged, and the registry view lists the version as `pending`.
+
 `assay artifacts backfill` digests earlier versions whose files are still
-readable, and reports the ones it cannot.
+readable, and reports the ones it cannot. `--dry-run` hashes without recording;
+`--verify` also re-hashes versions that already have a digest and reports any
+whose file or signature has changed since. Such a conflict is never
+overwritten, and the command exits non-zero. The backfill only hashes model
+files; it never deserialises them.
 
 ## Prompts
 
@@ -100,11 +115,15 @@ needs the approver role, and every registration is audited.
 
 | Endpoint | Role | Purpose |
 |---|---|---|
-| `POST /api/v1/artifacts/{kind}` | engineer (policy: approver) | Register; 201 for a new version, 200 when the content is unchanged; returns the digest |
-| `GET /api/v1/artifacts` | viewer | The newest version of every artifact, every kind side by side |
+| `GET /api/v1/artifacts?kind=` | viewer | The newest version of every artifact, every kind side by side; a model version without a digest is listed as `pending` |
 | `GET /api/v1/artifacts/{kind}/{name}/versions` | viewer | Versions with digests and parents |
-| `GET /api/v1/artifacts/{kind}/{name}/versions/{version}` | viewer | One version |
+| `GET /api/v1/artifacts/{kind}/{name}/versions/{version}` | viewer | One version, with its canonical content |
+| `POST /api/v1/artifacts/{kind}` | engineer (policy: approver) | Register; 201 for a new version, 200 when the content is unchanged; returns the digest. Arrives with each kind |
 | `POST /api/v1/policies`, `GET /api/v1/policies/{name}` | approver, viewer | Policies as YAML |
+
+Models are not registered here: training and upload register them, and the
+registry view reads them from the model registry. On the command line,
+`assay artifacts list [--kind ...]` prints the same view.
 
 ## Tests
 

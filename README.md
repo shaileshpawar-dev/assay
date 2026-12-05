@@ -298,16 +298,16 @@ phase, with a deprecation warning.
 ## Testing
 
 ```bash
-make test              # unit + integration
+make test              # unit + property + integration
 make test-pipeline     # lifecycle pipelines (trains real models)
 make test-all
 ```
 
 | Suite | Tests | Covers |
 |---|---|---|
-| `tests/unit` | 299 | digests and canonical forms, validation, signatures, serving skew, holdout comparison, jobs, drift statistics, approval, stage machine, deployment strategies, rollback, registry (including registration through an MLflow server), LLMOps, the S3 artifact store (against moto's in-process S3), rename compatibility, README claims against the configuration |
+| `tests/unit` | 354 | digests and canonical forms, immutable artifact records, the dialect guard on new SQL, validation, signatures, serving skew, holdout comparison, jobs, drift statistics, approval, stage machine, deployment strategies, rollback, registry (including registration through an MLflow server), LLMOps, the S3 artifact store (against moto's in-process S3), rename compatibility, README claims against the configuration |
 | `tests/property` | 12 | Hypothesis: identical content always gives the same digest, one changed byte never does |
-| `tests/integration` | 158 | the real FastAPI app on a real database: datasets, training, AutoML, registry, approvals, deployment refusals, prediction, feedback, monitoring, console contracts, role-based access, model upload |
+| `tests/integration` | 169 | the real FastAPI app on a real database: datasets, training, AutoML, registry, model digests at training and upload, approvals, deployment refusals, prediction, feedback, monitoring, console contracts, role-based access, model upload |
 | `tests/pipeline` | 18 | invalid data produces no model, drift → trigger → retrain, worse-model rejection, better-model promotion, rollback, shadow |
 | `tests/e2e` | 4 | a user's own dataset through the whole lifecycle over HTTP, dataset immutability, promotion on a changed relationship, automation without loops |
 

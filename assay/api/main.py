@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse
 
 from assay.api.errors import error_body, register_exception_handlers
 from assay.api.routes import (
+    artifacts,
     automl,
     datasets,
     deployments,
@@ -341,6 +342,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(jobs.router)
     app.include_router(jobs.automation_router)
     app.include_router(llm.router)
+    app.include_router(artifacts.router)
 
     # The console is a handful of static assets rather than one giant inlined
     # file. Mounted read-only from inside the image; the auth middleware
