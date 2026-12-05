@@ -32,7 +32,7 @@ Every phase must keep these true.
 | Phase | Outcome | Gate | Status |
 |---|---|---|---|
 | 0 | Stabilise and rename: green CI, honest docs, roles-based auth, the name Assay | 10 CI jobs green; writes need a key | In progress |
-| 1 | Unified artifacts and policies: one registry for models, prompts, endpoint configs, judges and golden sets, content-addressed; policies as versioned code | Digest property tests pass | Planned |
+| 1 | Unified artifacts and policies: one registry for models, prompts, endpoint configs, judges and golden sets, content-addressed; policies as versioned code | Digest property tests pass | In progress |
 | 2 | Hallmarks and enforcement: signed decisions, routes owned by Assay, staleness, prompt invoke path | Every bypass-matrix row closed by a test | Planned |
 | 3 | Governed gateway: LiteLLM as the data plane, hallmark-driven canary and shadow, budgets, guardrails | Auto-rollback on an injected breach | Planned |
 | 4 | Golden sets and paired evaluation: bootstrap intervals, minimum detectable effect, refusal on noise | Type-I ≤ 5% and power ≥ 80% in simulation | Planned |
@@ -53,6 +53,18 @@ Every phase must keep these true.
 - [x] Repository renamed on GitHub: `shaileshpawar-dev/assay` (the old URL redirects)
 - [x] The production image, run locally, serves the console and refuses writes without a key
 - [x] The Compose stack runs locally: the bootstrap registers, promotes and deploys a model through the MLflow server, Prometheus scrapes the API, and Grafana loads both dashboards
+
+## Phase 1 gate
+
+Design: [artifacts.md](artifacts.md).
+
+- [ ] Artifact registry: kinds, canonical digests and immutable records; every model version digested, with the model registry kept as the compatibility view
+- [ ] Prompt versions: sandboxed Jinja2, variables and output JSON schemas, generation parameters, target route
+- [ ] Golden sets: content-addressed JSONL splits with provenance, licence and NFC normalisation
+- [ ] Policies: pydantic-validated YAML, versioned and digested; the gate reads the active policy, and every profile decides as before
+- [ ] New SQL is dialect-neutral, guarded by a test
+- [ ] Property tests: one changed byte gives a new digest; identical content gives the same digest
+- [ ] A prompt version and a model version list side by side in one registry view
 
 ## Out of scope
 

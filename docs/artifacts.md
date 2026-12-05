@@ -1,0 +1,125 @@
+# Artifacts, digests and policies
+
+Phase 1 of the [roadmap](ROADMAP.md). This page is the design; the README
+describes a capability as working only once its gate item is ticked.
+
+## Why
+
+A release decision is only as good as its link to the exact thing it approved.
+Phase 2 binds every decision to content digests, so Phase 1 first gives every
+releasable thing an immutable record and a digest that changes when, and only
+when, its content changes. It also moves the approval thresholds out of a
+single global settings block into versioned, digested policies. Nothing in
+Phase 1 changes what may serve traffic.
+
+## Kinds
+
+| Kind | Content | Canonical form |
+|---|---|---|
+| `model` | the trained artifact file and its input signature | `{"artifact_sha256": <SHA-256 of the file bytes>, "signature": <signature>}` |
+| `prompt` | template (sandboxed Jinja2), system message, variables JSON Schema, output JSON Schema, generation parameters, target route | those fields as canonical JSON |
+| `golden_set` | items in three splits (calibration, anchor, eval), label schema, provenance, licence | per split: its items as sorted canonical JSON lines; per set: the split digests plus metadata |
+| `policy` | thresholds, comparison margin, approval rules | the validated policy, every default filled in, as canonical JSON |
+| `endpoint_config` | serve flags and a weights manifest | canonical JSON; the schema stays minimal until Phase 7 |
+| `judge` | judge route, judge prompt digest, rubric, scale, mode | canonical JSON; the schema stays minimal until Phase 5 |
+
+Name, version, description and author are not part of a digest: they identify
+or describe content; they are not content.
+
+## Canonical JSON
+
+- keys sorted, no insignificant whitespace, UTF-8
+- every string, keys included, in Unicode NFC (Japanese text otherwise hashes
+  differently for identical content)
+- integral floats written as integers (`1.0` becomes `1`); NaN and infinities
+  are refused
+- only JSON types; callers convert dates and bytes explicitly
+
+## Digest
+
+`sha256:` followed by the hex SHA-256 of `assay/<kind>/v1` and a newline,
+then the canonical bytes. The prefix separates kinds (a policy and a prompt
+with the same JSON never share a digest) and versions the canonical form
+itself: if its rules ever change, new digests use `v2` and old ones stay
+verifiable.
+
+## Storage
+
+One table, `artifacts`: id, kind, name, version, digest, body, storage URI,
+parent digests, author, created. `(kind, name, version)` is unique and the
+digest is indexed. Rows are immutable: the repository can insert and read,
+nothing else. Registering content whose digest equals the newest version of
+the same name returns that version instead of creating a duplicate.
+
+Content too large for a row (model files, golden-set items) lives in the
+artifact store under a content-addressed key, and the row records its URI.
+
+SQL added from Phase 1 on is dialect-neutral, ready for Postgres in Phase 8:
+standard types, `?` placeholders that the database layer can translate, and no
+`AUTOINCREMENT`, `INSERT OR ...`, `PRAGMA` or SQLite date functions. A unit
+test enforces this on the new statements.
+
+## Models: the compatibility view
+
+The model registry (local and MLflow backends, stages, approvals) keeps its API
+and stays the compatibility view over model versions. Every model version
+registered from Phase 1 on also gets a `model` artifact with its digest.
+`assay artifacts backfill` digests earlier versions whose files are still
+readable, and reports the ones it cannot.
+
+## Prompts
+
+New prompt versions are registered through the API as artifacts and rendered
+by an immutable Jinja2 sandbox with strict undefined variables: a template
+cannot reach attributes such as `__class__` or mutate its inputs, and a
+missing variable raises instead of rendering empty. Variables are validated
+against the version's variables schema before rendering. Outputs are validated
+against its output schema once the invoke path exists (Phases 2 and 3). The
+YAML prompt library keeps working, unchanged, for the existing LLM evaluation
+path.
+
+## Golden sets
+
+Items arrive as JSONL, one split at a time. Strings are NFC-normalised, and a
+split's digest covers its sorted canonical lines, so item order does not change
+the digest but any changed item does. Provenance and an SPDX licence are
+required. Items are stored in the artifact store under
+`golden_sets/<name>/<split digest>.jsonl`.
+
+## Policies
+
+A policy is YAML validated by pydantic (`assay/policy/`). The approval gate
+reads its thresholds from the active policy instead of the `approval:` settings
+block. When no policy has been registered, the gate uses the policy derived
+from the profile's `approval:` block, so every existing configuration decides
+exactly as before; a test checks that for all four profiles. Every gate
+decision records the policy's name, version and digest. Registering a policy
+needs the approver role, and every registration is audited.
+
+## API
+
+| Endpoint | Role | Purpose |
+|---|---|---|
+| `POST /api/v1/artifacts/{kind}` | engineer (policy: approver) | Register; 201 for a new version, 200 when the content is unchanged; returns the digest |
+| `GET /api/v1/artifacts` | viewer | The newest version of every artifact, every kind side by side |
+| `GET /api/v1/artifacts/{kind}/{name}/versions` | viewer | Versions with digests and parents |
+| `GET /api/v1/artifacts/{kind}/{name}/versions/{version}` | viewer | One version |
+| `POST /api/v1/policies`, `GET /api/v1/policies/{name}` | approver, viewer | Policies as YAML |
+
+## Tests
+
+- Property (Hypothesis): identical content gives the same digest, whatever the
+  key order, Unicode normal form or golden-set item order; one changed byte
+  gives a different digest, for every kind.
+- Unit: canonical JSON rules, repository immutability and idempotency, sandbox
+  escapes refused, schema validation, policy defaults preserved for every
+  profile, and the dialect guard.
+- Integration: endpoints, roles, audit records, and one registry view that
+  lists a model version and a prompt version together.
+
+## Deferred
+
+Hallmarks, staleness and routes (Phase 2); output-schema enforcement on invoke
+(Phase 3); golden-set leakage checks and holdout rotation (Phase 4); judge
+calibration (Phase 5); weights manifests from real endpoint weights (Phase 7);
+Postgres (Phase 8).

@@ -137,6 +137,9 @@ jobs:
       - name: Unit tests
         run: pytest tests/unit -v --cov=assay --cov-report=xml --cov-report=term-missing
 
+      - name: Property tests
+        run: pytest tests/property -v --cov=assay --cov-append --cov-report=xml
+
       - name: Integration tests
         run: pytest tests/integration -v --cov=assay --cov-append --cov-report=xml
 
