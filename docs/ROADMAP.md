@@ -61,7 +61,7 @@ Design: [artifacts.md](artifacts.md).
 - [x] Artifact registry: kinds, canonical digests and immutable records; every model version digested, with the model registry kept as the compatibility view
 - [x] Prompt versions: sandboxed Jinja2, variables and output JSON schemas, generation parameters, target route
 - [x] Golden sets: content-addressed JSONL splits with provenance, licence and NFC normalisation
-- [ ] Policies: pydantic-validated YAML, versioned and digested; the gate reads the active policy, and every profile decides as before
+- [x] Policies: pydantic-validated YAML, versioned and digested; the gate reads the active policy, and every profile decides as before
 - [x] New SQL is dialect-neutral, guarded by a test
 - [x] Property tests: one changed byte gives a new digest; identical content gives the same digest
 - [ ] A prompt version and a model version list side by side in one registry view

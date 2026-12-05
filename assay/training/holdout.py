@@ -22,7 +22,7 @@ the comparison falls back to the recorded metrics and says so.
 from __future__ import annotations
 
 import hashlib
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 from sklearn.model_selection import train_test_split
@@ -30,6 +30,9 @@ from sklearn.model_selection import train_test_split
 from assay.core.config import Settings, get_settings
 from assay.core.logging import get_logger
 from assay.schemas.model import ModelVersion
+
+if TYPE_CHECKING:
+    from assay.policy.active import ActivePolicy
 
 logger = get_logger(__name__)
 
@@ -111,14 +114,22 @@ def compare_on_shared_holdout(
     candidate: ModelVersion,
     incumbent: ModelVersion | None,
     settings: Settings | None = None,
+    policy: ActivePolicy | None = None,
 ) -> Any:
-    """Champion vs challenger, on the fairest data available -- and which it was."""
+    """Champion vs challenger, on the fairest data available -- and which it was.
+
+    Decided under ``policy``, or the gate's active policy when not given.
+    """
     from assay.training.approval import compare_to_production
 
     settings = settings or get_settings()
     if incumbent is None or incumbent.version == candidate.version:
         comparison = compare_to_production(
-            candidate.metrics, None, candidate_version=candidate.version, settings=settings
+            candidate.metrics,
+            None,
+            candidate_version=candidate.version,
+            settings=settings,
+            policy=policy,
         )
         return comparison.model_copy(update={"basis": "no_incumbent"})
 
@@ -134,6 +145,7 @@ def compare_on_shared_holdout(
                     candidate_version=candidate.version,
                     baseline_version=incumbent.version,
                     settings=settings,
+                    policy=policy,
                 )
                 return comparison.model_copy(
                     update={
@@ -163,6 +175,7 @@ def compare_on_shared_holdout(
         candidate_version=candidate.version,
         baseline_version=incumbent.version,
         settings=settings,
+        policy=policy,
     )
     return comparison.model_copy(
         update={

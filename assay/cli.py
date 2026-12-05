@@ -18,6 +18,8 @@ Makefile, cron and a developer's terminal all drive the platform the same way::
     assay artifacts backfill --verify
     assay artifacts register prompt support-summary examples/prompts/support-summary.yaml
     assay artifacts register golden_set support-triage examples/golden_sets/support-triage/manifest.yaml
+    assay policies show
+    assay artifacts register policy strict examples/policies/strict.yaml
     assay status
 
 Implemented with argparse so the CLI has no dependency of its own.
@@ -747,6 +749,44 @@ def cmd_artifacts_register(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# policies
+# --------------------------------------------------------------------------- #
+def cmd_policies_show(args: argparse.Namespace) -> int:
+    from assay.core.exceptions import ArtifactNotFoundError
+    from assay.policy.active import GATE_POLICY, active_policy
+    from assay.policy.spec import parse_policy
+    from assay.registry.artifacts import ArtifactKind, ArtifactRepository
+
+    if args.name:
+        record = ArtifactRepository().latest(ArtifactKind.POLICY, args.name)
+        if record is None:
+            raise ArtifactNotFoundError(
+                f"no policy {args.name!r}", kind="policy", name=args.name
+            )
+        reference = {"name": record.name, "version": record.version, "digest": record.digest}
+        where = f"policy {record.name} version {record.version}"
+        policy = parse_policy(record.content)
+    else:
+        active = active_policy()
+        reference = active.reference.model_dump(mode="json")
+        policy = active.policy
+        where = (
+            f"policy {active.reference.name} version {active.reference.version}"
+            if active.reference.source == "registered"
+            else f"derived from the profile's approval: block (register it as "
+            f"'{GATE_POLICY}' to version it)"
+        )
+    if args.json:
+        _out({**reference, "content": policy.content()}, as_json=True)
+        return 0
+    label = "the approval gate's policy now" if not args.name else "newest version"
+    print(f"# {label}: {where}")
+    print(f"# digest {reference['digest']}")
+    print(policy.to_yaml(), end="")
+    return 0
+
+
+# --------------------------------------------------------------------------- #
 # parser
 # --------------------------------------------------------------------------- #
 def build_parser() -> argparse.ArgumentParser:
@@ -911,9 +951,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     backfill.set_defaults(func=cmd_artifacts_backfill)
     register = artifacts_sub.add_parser(
-        "register", help="register a prompt or golden set from its file"
+        "register", help="register a prompt, golden set or policy from its file"
     )
-    register.add_argument("kind", help="the artifact kind: prompt or golden_set")
+    register.add_argument("kind", help="the artifact kind: prompt, golden_set or policy")
     register.add_argument("name", help="the artifact's name, e.g. support-summary")
     register.add_argument(
         "file",
@@ -922,6 +962,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     register.add_argument("--description", help="what this version is for")
     register.set_defaults(func=cmd_artifacts_register)
+
+    # policies
+    policies = sub.add_parser("policies", help="the rules the approval gate decides under")
+    policies_sub = policies.add_subparsers(dest="subcommand", required=True)
+    pshow = policies_sub.add_parser(
+        "show", help="print the gate's policy now (or a named policy) as YAML"
+    )
+    pshow.add_argument(
+        "name", nargs="?", help="a registered policy's name; default: the gate's"
+    )
+    pshow.set_defaults(func=cmd_policies_show)
 
     # meta
     status = sub.add_parser("status", help="platform status summary")

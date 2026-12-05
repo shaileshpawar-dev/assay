@@ -79,7 +79,7 @@ def register_and_promote(
         validation_passed=run.validation_passed,
         drift_score=drift_score,
         settings=settings,
-    )
+    )  # under the gate's active policy, which the decision record names
     effective_comparison = comparison if compare else None
 
     before = registry.get(run.model_name, run.registered_version)
@@ -111,7 +111,6 @@ def register_and_promote(
         reason=reason,
         approval=approval,
         comparison=comparison,
-        thresholds=settings.approval.model_dump(mode="json"),
         target_stage=target_stage.value,
         final_stage=after.stage.value,
         actor=actor,

@@ -27,6 +27,7 @@ from assay.core.audit import audit
 from assay.core.config import get_settings
 from assay.core.exceptions import AssayError, PredictionError
 from assay.core.logging import get_logger, new_request_id
+from assay.policy.active import active_policy
 from assay.registry.artifacts import record_model_version
 from assay.registry.context import endpoint_for, is_reference_model, signature_of
 from assay.registry.factory import get_registry
@@ -315,10 +316,19 @@ def approve(
     if candidate.stage == target:
         raise GateRefusedError(f"{name} v{version} is already in {target.value}", model=name)
 
+    # One policy for both bars, resolved once: the one in force now.
+    policy = active_policy(settings)
     approval = evaluate_approval(
-        candidate.metrics, name, version, validation_passed=True, settings=settings
+        candidate.metrics,
+        name,
+        version,
+        validation_passed=True,
+        settings=settings,
+        policy=policy,
     )
-    comparison = compare_on_shared_holdout(candidate, registry.get_production(name), settings)
+    comparison = compare_on_shared_holdout(
+        candidate, registry.get_production(name), settings, policy=policy
+    )
     failed = [c.name for c in approval.failed_checks]
     refusal: str | None = None
     if failed:
@@ -335,7 +345,6 @@ def approve(
             reason=f"approval refused: {refusal}",
             approval=approval,
             comparison=comparison,
-            thresholds=settings.approval.model_dump(mode="json"),
             target_stage=target.value,
             final_stage=candidate.stage.value,
             actor=actor,
@@ -368,7 +377,6 @@ def approve(
         reason=signed.reason,
         approval=approval,
         comparison=comparison,
-        thresholds=settings.approval.model_dump(mode="json"),
         target_stage=target.value,
         final_stage=updated.stage.value,
         actor=actor,
@@ -469,20 +477,23 @@ def evaluate_gate(name: str, version: int) -> dict[str, Any]:
     registry = get_registry()
     model_version = registry.get(name, version)
     settings = get_settings()
+    policy = active_policy(settings)
     result = evaluate_approval(
         model_version.metrics,
         name,
         version,
         validation_passed=True,
         settings=settings,
+        policy=policy,
     )
     comparison = compare_on_shared_holdout(
-        model_version, registry.get_production(name), settings
+        model_version, registry.get_production(name), settings, policy=policy
     )
     return {
         "approval": result.model_dump(mode="json"),
         "comparison": comparison.model_dump(mode="json"),
-        "thresholds": settings.approval.model_dump(mode="json"),
+        "thresholds": policy.thresholds(),
+        "policy": policy.reference.model_dump(mode="json"),
         "report": result.render_text(),
     }
 

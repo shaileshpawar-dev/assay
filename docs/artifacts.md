@@ -19,7 +19,7 @@ Phase 1 changes what may serve traffic.
 | `model` | the trained artifact file and its input signature | `{"artifact_sha256": <SHA-256 of the file bytes>, "signature": <signature>}` |
 | `prompt` | template (sandboxed Jinja2), system message, variables JSON Schema, output JSON Schema, generation parameters, target route | those fields as canonical JSON |
 | `golden_set` | items in up to three splits (calibration, anchor, eval), item schema, provenance, licence, languages | per split: its items as sorted canonical JSON lines; per set: the split digests and item counts with the item schema, provenance, licence and languages |
-| `policy` | thresholds, comparison margin, approval rules | the validated policy, every default filled in, as canonical JSON |
+| `policy` | thresholds, comparison margin, approval rules | the validated policy, every default filled in, as canonical JSON (YAML in, canonical JSON stored) |
 | `endpoint_config` | serve flags and a weights manifest | canonical JSON; the schema stays minimal until Phase 7 |
 | `judge` | judge route, judge prompt digest, rubric, scale, mode | canonical JSON; the schema stays minimal until Phase 5 |
 
@@ -179,13 +179,60 @@ lines.
 
 ## Policies
 
-A policy is YAML validated by pydantic (`assay/policy/`). The approval gate
-reads its thresholds from the active policy instead of the `approval:` settings
-block. When no policy has been registered, the gate uses the policy derived
-from the profile's `approval:` block, so every existing configuration decides
-exactly as before; a test checks that for all four profiles. Every gate
-decision records the policy's name, version and digest. Registering a policy
-needs the approver role, and every registration is audited.
+A policy is YAML validated by pydantic (`assay/policy/spec.py`), in three
+sections -- the blueprint's thresholds, margins and approval rules:
+
+```yaml
+thresholds:                  # the absolute bar every candidate must clear
+  min_f1: 0.65
+  min_roc_auc: 0.75
+  min_precision: 0.55        # 0 skips the check
+  min_recall: 0.55           # 0 skips the check
+  max_inference_latency_ms: 150
+  max_drift_score: 0.20
+comparison:                  # the margin by which it must beat production
+  metric: roc_auc            # higher is better: roc_auc, pr_auc, f1, precision, recall, accuracy
+  min_improvement: 0.01
+approval:                    # whether the gate runs, and what it needs besides metrics
+  gate_enabled: true
+  require_clean_validation: true
+  require_manual_approval: true
+```
+
+Unknown fields and out-of-range values are refused, and so is an empty
+policy: omitted fields take their defaults, but a document that states
+nothing would let every default stand in for whatever the author meant. The
+record holds every field, so its digest says exactly what was meant; the same
+policy written as YAML or JSON, in any order, is one version.
+
+**The gate's policy.** In Phase 1 the approval gate decides under the newest
+version of the policy named `default` (`assay/policy/active.py`). Until one is
+registered it decides under the policy derived from the profile's `approval:`
+block, so registering nothing changes nothing: for all four profiles the
+derived policy reproduces the block exactly, and a test runs the gate over a
+grid of candidates under both and finds every decision, reason and check
+identical. The derived policy's digest is the one registering it would give.
+Policies under other names can be registered and read, and gate nothing until
+Phase 2 resolves a policy per route and stage.
+
+**Every decision names its policy.** Each approval result and comparison
+carries a reference to the policy it was decided under -- name, version,
+digest, and whether it was `registered`, derived from the `profile`, or given
+`explicit`ly by a caller -- and the thresholds it applied. A decision flow
+(training, retraining, a manual approval, the gate preview) resolves the
+policy once, so its two bars can never come from different versions, and each
+gate decision row (schema v4) records the reference and thresholds. A
+registered policy whose record no longer matches its digest stops the gate
+(409) rather than letting it decide under rules nobody registered.
+
+Registering a policy needs the approver role -- it sets the bar every later
+decision is held to -- and every registration is audited. To change the gate,
+start from the policy in force:
+
+    assay policies show > default.yaml      # edit, then:
+    assay artifacts register policy default default.yaml
+
+`examples/policies/strict.yaml` is the production profile's bar written out.
 
 ## API
 
@@ -194,10 +241,12 @@ needs the approver role, and every registration is audited.
 | `GET /api/v1/artifacts?kind=` | viewer | The newest version of every artifact, every kind side by side; a model version without a digest is listed as `pending` |
 | `GET /api/v1/artifacts/{kind}/{name}/versions` | viewer | Versions with digests and parents |
 | `GET /api/v1/artifacts/{kind}/{name}/versions/{version}` | viewer | One version, with its canonical content |
-| `POST /api/v1/artifacts/{kind}` | engineer (policy: approver) | Register; 201 for a new version, 200 when the content is unchanged; returns the digest. Prompts and golden sets now; policies as they land; judges and endpoint configs with Phases 5 and 7 |
+| `POST /api/v1/artifacts/{kind}` | engineer (policy: approver) | Register; 201 for a new version, 200 when the content is unchanged; returns the digest. Prompts, golden sets and policies now; judges and endpoint configs with Phases 5 and 7 |
 | `POST /api/v1/artifacts/prompt/{name}/versions/{version}/render` | engineer | Render a prompt version without invoking a model |
 | `GET /api/v1/artifacts/golden_set/{name}/versions/{version}/splits/{split}?offset=&limit=` | viewer | A split's items, checked against its digest, a page at a time (at most 1,000 items) |
-| `POST /api/v1/policies`, `GET /api/v1/policies/{name}` | approver, viewer | Policies as YAML |
+| `GET /api/v1/policies` | viewer | The gate's policy now (registered or derived from the profile), with its thresholds, and the newest version of every policy |
+| `GET /api/v1/policies/{name}?version=` | viewer | A policy version with its YAML, and whether the gate decides under it now |
+| `POST /api/v1/policies` | approver | Register a policy from YAML; 201 new, 200 unchanged |
 
 Models are not registered here: training and upload register them, and the
 registry view reads them from the model registry. On the command line,
@@ -212,7 +261,9 @@ registry view reads them from the model registry. On the command line,
   as the items registered, and a stored split with any byte changed is refused.
 - Unit: canonical JSON rules, repository immutability and idempotency, sandbox
   escapes refused, schema validation, policy defaults preserved for every
-  profile, and the dialect guard.
+  profile (the same decision, reason and checks over a grid of candidates),
+  each policy field mapped to the gate field of the same meaning, and the
+  dialect guard.
 - Integration: endpoints, roles, audit records, and one registry view that
   lists a model version and a prompt version together.
 

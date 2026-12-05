@@ -345,6 +345,8 @@ def test_an_existing_database_gains_the_artifacts_table_on_open(tmp_path):
         record, _ = repo.register("policy", "upgraded", {"min_f1": 0.6})
         assert repo.get("policy", "upgraded", 1) == record
         version = database.scalar("SELECT value FROM schema_meta WHERE key = 'schema_version'")
-        assert version == str(SCHEMA_VERSION) == "3"
+        assert version == str(SCHEMA_VERSION) == "4"
+        columns = {row[1] for row in database.query("PRAGMA table_info(gate_decisions)")}
+        assert "policy" in columns  # v4: the policy each decision was made under
     finally:
         database.close()

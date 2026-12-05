@@ -156,6 +156,12 @@ class GoldenSetError(ArtifactError):
     code = "golden_set_invalid"
 
 
+class PolicyError(ArtifactError):
+    """A policy is malformed: an unknown field, or a value out of range."""
+
+    code = "policy_invalid"
+
+
 class ApprovalRejectedError(AssayError):
     """The candidate model did not clear the configured approval gate."""
 

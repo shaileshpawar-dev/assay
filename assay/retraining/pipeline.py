@@ -52,6 +52,7 @@ from assay.deployment.manager import DeploymentManager, get_deployment_manager
 from assay.monitoring.alerts import get_alert_manager
 from assay.monitoring.inference_log import get_inference_log
 from assay.monitoring.metrics import get_metrics
+from assay.policy.active import active_policy
 from assay.registry.base import ModelRegistry
 from assay.registry.context import data_config_for, default_model_name, signature_of
 from assay.registry.factory import get_registry
@@ -305,12 +306,15 @@ class RetrainingPipeline:
 
         # ---- 4. compare against production ------------------------------- #
         with StageTimer(logger, "retraining.compare"):
+            # One policy for both bars, resolved once.
+            policy = active_policy(self.settings)
             # Both scored on the rows of the candidate's holdout that the
             # incumbent never trained on -- not each on its own test split.
             comparison = compare_on_shared_holdout(
                 self.registry.get(model_name, candidate_version),
                 self.registry.get(model_name, baseline_version) if baseline_version else None,
                 settings=self.settings,
+                policy=policy,
             )
             approval = evaluate_approval(
                 run.evaluation.metrics,
@@ -318,6 +322,7 @@ class RetrainingPipeline:
                 candidate_version,
                 validation_passed=run.validation_passed,
                 settings=self.settings,
+                policy=policy,
             )
             get_metrics().approval_decisions_total.labels(
                 model_name=model_name, decision=approval.decision.value
@@ -635,7 +640,6 @@ class RetrainingPipeline:
             reason=reason,
             approval=approval,
             comparison=comparison,
-            thresholds=self.settings.approval.model_dump(mode="json"),
             target_stage=target_stage.value if target_stage else None,
             final_stage=current.stage.value,
             actor="retraining",

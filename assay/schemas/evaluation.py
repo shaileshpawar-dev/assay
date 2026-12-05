@@ -27,6 +27,21 @@ from assay.schemas.common import (
 # --------------------------------------------------------------------------- #
 # Approval
 # --------------------------------------------------------------------------- #
+class PolicyReference(BaseModel):
+    """The policy a gate result was decided under (see :mod:`assay.policy`).
+
+    ``registered``: a recorded policy version. ``profile``: derived from the
+    environment's ``approval:`` block because no gate policy is registered;
+    its digest is the one registering it would give. ``explicit``: thresholds
+    a caller passed in directly.
+    """
+
+    name: str | None = None
+    version: int | None = None
+    digest: str
+    source: Literal["registered", "profile", "explicit"]
+
+
 class GateCheck(BaseModel):
     name: str
     passed: bool
@@ -45,6 +60,9 @@ class ApprovalResult(BaseModel):
     checks: list[GateCheck] = Field(default_factory=list)
     reason: str = ""
     evaluated_metrics: dict[str, float] = Field(default_factory=dict)
+    # The policy and thresholds the checks were run against.
+    policy: PolicyReference | None = None
+    thresholds: dict[str, Any] = Field(default_factory=dict)
     created_at: str = Field(default_factory=utcnow_iso)
 
     @property
@@ -90,6 +108,8 @@ class ModelComparison(BaseModel):
     # comparison: both models scored on the same rows neither trained on.
     basis: Literal["shared_holdout", "recorded_metrics", "no_incumbent"] = "recorded_metrics"
     holdout_rows: int | None = None
+    # The policy whose metric and margin the comparison applied.
+    policy: PolicyReference | None = None
     created_at: str = Field(default_factory=utcnow_iso)
 
 

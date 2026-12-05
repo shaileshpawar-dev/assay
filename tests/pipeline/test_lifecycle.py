@@ -401,13 +401,14 @@ def test_better_candidate_is_promoted_and_deployed(platform, monkeypatch):
     registry = platform["registry"]
     name = platform["settings"].tracking.registered_model_name
 
-    def candidate_wins(candidate, incumbent, settings=None):
+    def candidate_wins(candidate, incumbent, settings=None, policy=None):
         return compare_to_production(
             candidate.metrics,
             {"roc_auc": 0.55, "f1": 0.40},
             candidate_version=candidate.version,
             baseline_version=incumbent.version if incumbent else None,
             settings=settings,
+            policy=policy,
         )
 
     monkeypatch.setattr(pipeline_module, "compare_on_shared_holdout", candidate_wins)

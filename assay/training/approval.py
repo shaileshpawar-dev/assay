@@ -16,20 +16,36 @@ Two gates live here:
     incumbent on the configured metric by at least ``min_improvement``. This is
     what stops a worse model from replacing a working one.
 
-Both thresholds come from :class:`~assay.core.config.ApprovalConfig`, so
-development, staging and production can hold models to different bars.
+Both bars come from the gate's policy (:mod:`assay.policy`): the newest
+registered version of the ``default`` policy, or -- until one is registered --
+the policy derived from the profile's ``approval:`` block, so development,
+staging and production hold models to different bars. Every result names the
+policy it was decided under and the thresholds it applied.
 """
 
 from __future__ import annotations
 
-from assay.core.config import ApprovalConfig, Settings, get_settings
+from assay.core.config import ApprovalConfig, Settings
 from assay.core.logging import get_logger
+from assay.policy.active import ActivePolicy, active_policy
 from assay.registry.base import ModelRegistry
 from assay.schemas.common import ApprovalDecision, ModelStage
 from assay.schemas.evaluation import ApprovalResult, GateCheck, ModelComparison
 from assay.schemas.model import EvaluationResult, Metrics, ModelVersion
 
 logger = get_logger(__name__)
+
+
+def _policy_for(
+    config: ApprovalConfig | None, settings: Settings | None, policy: ActivePolicy | None
+) -> ActivePolicy:
+    """The policy to decide under: the one given, else explicit thresholds,
+    else the gate's active policy."""
+    if policy is not None:
+        return policy
+    if config is not None:
+        return ActivePolicy.derived(config, source="explicit")
+    return active_policy(settings)
 
 
 def _check(
@@ -67,10 +83,15 @@ def evaluate_approval(
     drift_score: float | None = None,
     config: ApprovalConfig | None = None,
     settings: Settings | None = None,
+    policy: ActivePolicy | None = None,
 ) -> ApprovalResult:
-    """Run the absolute quality gate over a candidate model."""
-    settings = settings or get_settings()
-    config = config or settings.approval
+    """Run the absolute quality gate over a candidate model.
+
+    Decided under ``policy`` when given, else under ``config`` (explicit
+    thresholds), else under the gate's active policy.
+    """
+    resolved = _policy_for(config, settings, policy)
+    config = resolved.config
 
     values = (
         metrics.as_dict()
@@ -89,6 +110,8 @@ def evaluate_approval(
             decision=ApprovalDecision.APPROVED,
             reason="approval gate disabled by configuration",
             evaluated_metrics=values,
+            policy=resolved.reference,
+            thresholds=resolved.thresholds(),
         )
 
     checks: list[GateCheck] = [
@@ -155,6 +178,8 @@ def evaluate_approval(
         checks=checks,
         reason=reason,
         evaluated_metrics=values,
+        policy=resolved.reference,
+        thresholds=resolved.thresholds(),
     )
     logger.info(
         "approval.evaluated",
@@ -164,6 +189,7 @@ def evaluate_approval(
             "decision": decision.value,
             "failed_checks": [c.name for c in failed],
             "reason": reason,
+            "policy_digest": resolved.reference.digest,
         },
     )
     return result
@@ -176,15 +202,16 @@ def compare_to_production(
     baseline_version: int | None = None,
     config: ApprovalConfig | None = None,
     settings: Settings | None = None,
+    policy: ActivePolicy | None = None,
 ) -> ModelComparison:
-    """Champion vs challenger on the configured comparison metric.
+    """Champion vs challenger on the policy's comparison metric.
 
     With no incumbent the candidate wins by default -- there is nothing to
     protect. With an incumbent, the candidate must exceed it by at least
     ``min_improvement``; a tie or a regression keeps the incumbent live.
     """
-    settings = settings or get_settings()
-    config = config or settings.approval
+    resolved = _policy_for(config, settings, policy)
+    config = resolved.config
     metric = config.comparison_metric
 
     if candidate_metrics is None:
@@ -207,6 +234,7 @@ def compare_to_production(
             candidate_is_better=False,
             decision="reject",
             reason=f"candidate has no verified evaluation metric for {metric!r}; evaluation evidence is required",
+            policy=resolved.reference,
         )
     candidate_score = float(candidate_score_val)
 
@@ -222,6 +250,7 @@ def compare_to_production(
             candidate_is_better=True,
             decision="promote",
             reason="no production model exists; the candidate becomes the baseline",
+            policy=resolved.reference,
         )
         logger.info(
             "approval.comparison",
@@ -269,6 +298,7 @@ def compare_to_production(
         candidate_is_better=is_better,
         decision=decision,
         reason=reason,
+        policy=resolved.reference,
     )
     logger.info(
         "approval.comparison",
@@ -293,9 +323,11 @@ def approve_and_compare(
     validation_passed: bool = True,
     drift_score: float | None = None,
     settings: Settings | None = None,
+    policy: ActivePolicy | None = None,
 ) -> tuple[ApprovalResult, ModelComparison]:
-    """Run both gates against the current production model, if any."""
-    settings = settings or get_settings()
+    """Run both gates against the current production model, if any, under
+    one policy -- resolved once, so the two can never disagree on it."""
+    policy = policy or active_policy(settings)
     approval = evaluate_approval(
         evaluation.metrics,
         model_name,
@@ -303,6 +335,7 @@ def approve_and_compare(
         validation_passed=validation_passed,
         drift_score=drift_score,
         settings=settings,
+        policy=policy,
     )
     from assay.training.holdout import compare_on_shared_holdout
 
@@ -310,6 +343,7 @@ def approve_and_compare(
         registry.get(model_name, model_version),
         registry.get_production(model_name),
         settings=settings,
+        policy=policy,
     )
     return approval, comparison
 

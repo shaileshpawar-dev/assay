@@ -7,7 +7,9 @@ threshold, what the champion scored, and who signed off.
 
 Every decision is now one immutable row: the automated verdict from a training
 or retraining run, and every human approval or rejection after it. The rows are
-never updated, so a version's history reads top to bottom as it happened.
+never updated, so a version's history reads top to bottom as it happened. A
+gated decision also names the policy it was made under -- name, version and
+digest -- and the thresholds that policy set.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from typing import Any, Literal
 
 from assay.core.db import Database, dumps, get_database, loads
 from assay.core.utils import utcnow_iso
-from assay.schemas.evaluation import ApprovalResult, ModelComparison
+from assay.schemas.evaluation import ApprovalResult, ModelComparison, PolicyReference
 
 Source = Literal["pipeline", "manual"]
 
@@ -44,12 +46,21 @@ class GateDecisionStore:
         final_stage: str | None = None,
         actor: str | None = None,
         comment: str | None = None,
+        policy: PolicyReference | None = None,
     ) -> dict[str, Any]:
+        """Record one decision. Unless given, the policy and thresholds are the
+        ones the approval result (or else the comparison) was decided under."""
         checks = [c.model_dump(mode="json") for c in approval.checks] if approval else []
+        if policy is None:
+            policy = (approval.policy if approval else None) or (
+                comparison.policy if comparison else None
+            )
+        if thresholds is None and approval is not None:
+            thresholds = approval.thresholds
         cursor = self.db.execute(
             "INSERT INTO gate_decisions (model_name, model_version, source, decision, "
             "target_stage, final_stage, reason, checks, comparison, thresholds, actor, "
-            "comment, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "comment, created_at, policy) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 model_name,
                 int(model_version),
@@ -64,6 +75,7 @@ class GateDecisionStore:
                 actor,
                 comment,
                 utcnow_iso(),
+                dumps(policy.model_dump(mode="json")) if policy else None,
             ),
         )
         return self.get(int(cursor.lastrowid or 0))
@@ -114,6 +126,7 @@ def _to_dict(row: Any) -> dict[str, Any]:
         loads(data.get("comparison"), None) if data.get("comparison") else None
     )
     data["thresholds"] = loads(data.get("thresholds"), {})
+    data["policy"] = loads(data.get("policy"), None) if data.get("policy") else None
     return data
 
 

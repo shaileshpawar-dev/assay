@@ -27,7 +27,7 @@ from assay.core.logging import get_logger
 
 logger = get_logger(__name__)
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
@@ -422,6 +422,8 @@ COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("automl_runs", "positive_label", "TEXT"),
     ("training_runs", "target_column", "TEXT"),
     ("training_runs", "positive_label", "TEXT"),
+    # v4: the policy each gate decision was made under (name, version, digest).
+    ("gate_decisions", "policy", "TEXT"),
 )
 
 

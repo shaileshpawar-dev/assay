@@ -276,9 +276,10 @@ def _safe(fn, name: str) -> dict[str, Any]:
 
 
 def _model_section(name: str) -> dict[str, Any]:
+    from assay.policy.active import active_policy
     from assay.registry.factory import get_registry
 
-    settings = get_settings()
+    policy = active_policy(get_settings())
     registry = get_registry()
 
     production = registry.get_production(name)
@@ -307,7 +308,8 @@ def _model_section(name: str) -> dict[str, Any]:
             }
             for v in versions[:10]
         ],
-        "thresholds": settings.approval.model_dump(mode="json"),
+        "thresholds": policy.thresholds(),
+        "policy": policy.reference.model_dump(mode="json"),
     }
 
 

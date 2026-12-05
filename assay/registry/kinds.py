@@ -37,6 +37,10 @@ def canonical_content(kind: ArtifactKind, content: Mapping[str, Any]) -> dict[st
         from assay.llmops.prompts.spec import parse_prompt
 
         return parse_prompt(content).content()
+    if kind is ArtifactKind.POLICY:
+        from assay.policy.spec import parse_policy
+
+        return parse_policy(content).content()
     if kind is ArtifactKind.MODEL:
         raise ArtifactError(
             "model versions are registered by training or upload, which number them",
