@@ -6,7 +6,9 @@ prompts and inference endpoints, then measures it. Ten phases, about 20 weeks
 part-time; phases 0–5 make a complete project on their own.
 
 A phase is done only when every box in its gate is ticked, and a capability is
-described as working in the README only after its phase is done.
+described as working in the README only after its phase is done. Assay runs
+locally until it is deployed to AWS later, so every gate is checked on a local
+run.
 
 ## Release-safety invariants
 
@@ -49,7 +51,7 @@ Every phase must keep these true.
 - [x] README reconciled with the configuration, guarded by a docs-claims test
 - [ ] All 10 CI jobs green on the default branch
 - [x] Repository renamed on GitHub: `shaileshpawar-dev/assay` (the old URL redirects)
-- [ ] A live deployment serves the console and refuses writes without a key
+- [x] The production image, run locally, serves the console and refuses writes without a key
 
 ## Out of scope
 

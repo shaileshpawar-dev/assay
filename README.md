@@ -335,18 +335,23 @@ same at serving time as in training.
 
 ## Deployment
 
-Assay runs anywhere Docker runs. The image defaults to the production profile:
-API-key authentication on every write, model upload off, and a human approval
-for every promotion.
+Assay runs locally for now: `make serve` for the API and console on their own,
+or `docker compose up -d` for the full stack with MLflow, Prometheus and
+Grafana (see [Local setup](#local-setup)). It will be deployed to AWS later; no
+other hosting is planned.
+
+The image defaults to the production profile: API-key authentication on every
+write, model upload off, and a human approval for every promotion. The Compose
+stack runs it with the development profile instead, so nothing asks for a key
+locally.
 
 As FMOps, it ran on AWS ECS Fargate in `ap-south-1` from September to October
 2026. That deployment has been decommissioned and its URL no longer resolves;
 [`terraform/`](terraform/) and `.github/workflows/cd.yml` describe it and are
-kept, unapplied, for reference. Demos have since run on Railway without a
-persistent volume, so their state resets on every redeploy; a deployment's URL
-and keys belong in its platform settings, never in this repository.
+kept, unapplied, for reference. A deployment's URL and keys belong in its
+platform settings, never in this repository.
 
-What a deployed container runs, stated plainly:
+What the image runs by default, stated plainly:
 
 | Setting | Value | Meaning |
 |---|---|---|

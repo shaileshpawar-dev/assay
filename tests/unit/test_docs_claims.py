@@ -65,6 +65,13 @@ def test_no_live_url_for_the_decommissioned_aws_deployment():
     assert "decommissioned" in README
 
 
+def test_local_is_the_only_place_it_runs_until_aws():
+    # Decided 2026-12-05: Assay runs locally until it is deployed to AWS later.
+    assert "runs locally" in README
+    for doc in ("README.md", "DEMO_SCRIPT.md"):
+        assert "railway" not in (ROOT / doc).read_text(encoding="utf-8").lower(), doc
+
+
 def test_the_old_name_appears_only_as_history_or_compatibility():
     stale_paths = re.findall(r"(?<![\w./-])app/", README)
     assert not stale_paths, "README still points at the pre-rename app/ package"

@@ -25,5 +25,5 @@ This script outlines the exact steps to reproduce both training workflows on the
 10. Note that since the model lacks verified evaluation metrics, it will not pass the automated approval gate. To deploy it, an evaluation workflow on a labeled dataset is required, or manual override by an admin.
 11. Submit a test prediction from the deployment pane (once evaluated and deployed).
 
-**Notes on Railway Deployment:**
-Since Railway is configured without a persistent volume in this setup, all data (models, metrics, datasets) will reset on the next push or container restart. This allows for a clean slate for the presentation.
+**Running it locally:**
+Start the platform with `make serve` (API and console at http://localhost:8000/dashboard), or with `docker compose up -d` to add MLflow, Prometheus and Grafana. Both use the development profile, so no API key is asked for and pretrained upload is enabled. State persists between runs. For a clean slate before the presentation, run `make clean-state` (it asks for confirmation, then deletes every model, dataset and the database), or `docker compose down -v` for the Compose stack.
