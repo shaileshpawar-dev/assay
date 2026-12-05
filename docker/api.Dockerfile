@@ -32,7 +32,7 @@ ARG GIT_COMMIT=unknown
 
 LABEL org.opencontainers.image.title="assay-api" \
       org.opencontainers.image.description="Assay platform API and inference service" \
-      org.opencontainers.image.source="https://github.com/shaileshpawar-dev/fmops-platform" \
+      org.opencontainers.image.source="https://github.com/shaileshpawar-dev/assay" \
       org.opencontainers.image.revision="${GIT_COMMIT}" \
       org.opencontainers.image.licenses="MIT"
 

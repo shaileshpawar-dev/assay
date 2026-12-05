@@ -48,7 +48,7 @@ Every phase must keep these true.
 - [x] Package, CLI, environment prefix, console and images renamed to Assay, with `FMOPS_*` and `fmops` still accepted for one phase
 - [x] README reconciled with the configuration, guarded by a docs-claims test
 - [ ] All 10 CI jobs green on the default branch
-- [ ] Repository renamed on GitHub
+- [x] Repository renamed on GitHub: `shaileshpawar-dev/assay` (the old URL redirects)
 - [ ] A live deployment serves the console and refuses writes without a key
 
 ## Out of scope
