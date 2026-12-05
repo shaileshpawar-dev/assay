@@ -279,6 +279,23 @@ def test_unchanged_policy_content_is_the_same_version(repo):
     assert again.version == first.version == 1
 
 
+def test_a_policy_that_turns_the_gate_off_is_named_in_the_decision(repo, settings):
+    metrics = Metrics(f1=0.1, roc_auc=0.5)  # fails every automated check
+    off = {"approval": {"gate_enabled": False}}
+    profile_off = settings.model_copy(
+        update={"approval": settings.approval.model_copy(update={"enabled": False})}
+    )
+
+    by_profile = evaluate_approval(metrics, "m", 1, settings=profile_off)
+    register_artifact(repo, "policy", GATE_POLICY, off)
+    by_policy = evaluate_approval(metrics, "m", 1, settings=settings)
+
+    assert by_profile.approved and by_policy.approved
+    assert by_profile.reason == "approval gate disabled by configuration"
+    assert by_policy.reason == "approval gate disabled by policy default v1"
+    assert by_policy.policy.source == "registered"
+
+
 def test_a_tampered_policy_record_stops_the_gate(repo, settings, db):
     register_artifact(repo, "policy", GATE_POLICY, STRICT)
     loosened = '{"approval":{"gate_enabled":false}}'

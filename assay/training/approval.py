@@ -100,15 +100,27 @@ def evaluate_approval(
     )
 
     if not config.enabled:
+        reference = resolved.reference
+        # The record says what turned the gate off: a registered policy is
+        # named by version, so the decision points at the rule that allowed it.
+        disabled_by = (
+            f"policy {reference.name} v{reference.version}"
+            if reference.source == "registered"
+            else "configuration"
+        )
         logger.warning(
             "approval.gate_disabled",
-            extra={"model": model_name, "version": model_version},
+            extra={
+                "model": model_name,
+                "version": model_version,
+                "policy_digest": reference.digest,
+            },
         )
         return ApprovalResult(
             model_name=model_name,
             model_version=model_version,
             decision=ApprovalDecision.APPROVED,
-            reason="approval gate disabled by configuration",
+            reason=f"approval gate disabled by {disabled_by}",
             evaluated_metrics=values,
             policy=resolved.reference,
             thresholds=resolved.thresholds(),
