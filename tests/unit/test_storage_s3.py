@@ -201,3 +201,28 @@ def test_a_trained_model_is_persisted_to_s3_and_loads_back(
     pipeline = load_model(version.artifact_uri)
     scores = pipeline.predict_proba(frame.drop(columns=["y"]).head(5))
     assert scores.shape == (5, 2)
+
+
+def test_loading_one_model_from_s3_never_overwrites_another_models_copy(
+    settings, store, monkeypatch
+):
+    # Every model's artifact is called model.joblib, so downloads must be cached
+    # per URI: with one shared file, two models loaded at once can swap weights.
+    from pathlib import Path
+
+    from assay.training.train import load_model
+
+    loaded_from: list[Path] = []
+
+    def fake_load(path):
+        loaded_from.append(Path(path))
+        return Path(path).read_bytes()
+
+    monkeypatch.setattr("assay.training.train.joblib.load", fake_load)
+    first = store.put_bytes("models/a/run1/model.joblib", b"model A")
+    second = store.put_bytes("models/b/run1/model.joblib", b"model B")
+
+    assert load_model(first) == b"model A"
+    assert load_model(second) == b"model B"
+    assert loaded_from[0] != loaded_from[1]
+    assert loaded_from[0].read_bytes() == b"model A"

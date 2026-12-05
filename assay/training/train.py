@@ -39,7 +39,7 @@ from assay.core.signature import (
     validate_model_name,
 )
 from assay.core.storage import build_artifact_store
-from assay.core.utils import git_commit, jsonable, new_id, utcnow_iso, write_json
+from assay.core.utils import git_commit, hash_text, jsonable, new_id, utcnow_iso, write_json
 from assay.data.preprocessing import (
     build_feature_pipeline,
     feature_names,
@@ -513,7 +513,11 @@ def load_model(path_or_uri: str | Path) -> Pipeline:
     text = str(path_or_uri)
     if "://" in text:
         settings = get_settings()
-        destination = settings.paths.models_dir / "_cache" / Path(text).name
+        # Every model's artifact is named model.joblib, so the download cache is
+        # keyed by the whole URI; one shared file would let two models that load
+        # at the same time swap weights.
+        cache_dir = settings.paths.models_dir / "_cache" / hash_text(text)[:16]
+        destination = cache_dir / Path(text).name
         destination.parent.mkdir(parents=True, exist_ok=True)
         local = resolve_uri_to_local(text, destination)
     else:
