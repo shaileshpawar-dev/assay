@@ -379,6 +379,28 @@ def cmd_release_adopt(args: argparse.Namespace) -> int:
     return 1 if unresolved else 0
 
 
+def cmd_release_sweep(args: argparse.Namespace) -> int:
+    from assay.release.staleness import StalenessEngine
+
+    findings = StalenessEngine().sweep(actor="cli", deep=args.deep, dry_run=args.dry_run)
+    changed = [f for f in findings if f.outcome not in ("holds", "skipped")]
+    if args.json:
+        _out([f.as_dict() for f in findings], as_json=True)
+        return 0
+    verb = "would change" if args.dry_run else "changed"
+    print(f"{len(findings)} valid hallmark(s) checked; {len(changed)} {verb}")
+    for finding in changed:
+        print(
+            f"  {finding.hallmark_id}  {finding.artifact} on {finding.route}: "
+            f"{finding.outcome}" + (f" -> {finding.successor}" if finding.successor else "")
+        )
+        if finding.detail:
+            print(f"      {finding.detail}")
+        for reaction in finding.reactions:
+            print(f"      route {reaction.route}: {reaction.effect}  {reaction.detail}")
+    return 0
+
+
 def cmd_deployments(args: argparse.Namespace) -> int:
     from assay.deployment.manager import get_deployment_manager
 
@@ -1369,6 +1391,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", help="decide and report; store and write nothing"
     )
     adopt.set_defaults(func=cmd_release_adopt)
+    sweep = release_sub.add_parser(
+        "sweep",
+        help="re-check every valid hallmark's dependencies; stale ones move their routes",
+    )
+    sweep.add_argument(
+        "--deep", action="store_true", help="also re-hash each model's file against its record"
+    )
+    sweep.add_argument(
+        "--dry-run", action="store_true", help="report what would change; change nothing"
+    )
+    sweep.set_defaults(func=cmd_release_sweep)
 
     # signing keys
     keys = sub.add_parser("keys", help="the keys hallmarks are signed with")

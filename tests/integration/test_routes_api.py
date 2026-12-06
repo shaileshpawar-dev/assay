@@ -301,3 +301,99 @@ def test_the_cli_shows_routes_and_has_no_deploy_override(trained, settings, caps
 
     assert main(["deploy", "--version", str(version), "--force"]) == 2
     assert "assay hallmarks force model" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------- #
+# Staleness: the route reacts (docs/hallmarks.md, Staleness)
+# --------------------------------------------------------------------------- #
+def _two_releases(client, registry, settings, name, first):
+    """v1 under a granted hallmark, then a twin under a forced one."""
+    route = _route(settings, name)
+    one = _hallmark(name, first)
+    _promote(client, route, one.id)
+    two = _hallmark(name, _twin(registry, name, first), force=True)
+    _promote(client, route, two.id)
+    return route, one, two
+
+
+def test_a_revoked_hallmark_falls_back_to_the_previous_release(
+    trained, registry, settings, sample_features
+):
+    client, name, first = trained
+    route, one, two = _two_releases(client, registry, settings, name, first)
+    assert _predict(client, sample_features).json()["hallmark_id"] == two.id
+
+    revoked = client.post(
+        f"/api/v1/hallmarks/{two.id}/revoke", json={"reason": "the forced fix misbehaves"}
+    )
+    assert revoked.status_code == 200, revoked.text
+
+    served = _predict(client, sample_features)
+    assert served.status_code == 200, served.text
+    assert (served.json()["hallmark_id"], served.json()["model_version"]) == (one.id, first)
+    after = client.get(f"/api/v1/routes/{route}").json()
+    assert (after["current"], after["traffic"]) == (one.id, {one.id: 100.0})
+    assert after["history"][0]["action"] == "rollback"
+    assert after["history"][0]["actor"] == "system"
+
+
+def test_a_new_policy_re_issues_the_serving_hallmark_without_an_outage(
+    trained, settings, sample_features
+):
+    client, name, version = trained
+    route = _route(settings, name)
+    hallmark = _hallmark(name, version)
+    _promote(client, route, hallmark.id)
+
+    registered = client.post(
+        "/api/v1/policies",
+        json={
+            "name": "default",
+            "policy": NEEDS_A_PERSON.replace(
+                "approval: {require_manual_approval: true}", "release: {max_age_days: 90}"
+            ),
+        },
+    )
+    assert registered.status_code == 201, registered.text
+
+    shown = client.get(f"/api/v1/routes/{route}").json()
+    successor = shown["current"]
+    assert successor != hallmark.id
+    assert shown["history"][0]["action"] == "supersede"
+    old = client.get(f"/api/v1/hallmarks/{hallmark.id}").json()
+    assert (old["status"], old["superseded_by"]) == ("superseded", successor)
+    served = _predict(client, sample_features)
+    assert served.status_code == 200, served.text
+    assert served.json()["hallmark_id"] == successor
+
+
+def test_a_tampered_record_is_refused_at_once_and_the_sweep_falls_back(
+    trained, registry, settings, sample_features, capsys
+):
+    from assay.cli import main
+    from assay.core.db import get_database
+
+    client, name, first = trained
+    _, one, two = _two_releases(client, registry, settings, name, first)
+
+    # Someone edits the forced release's artifact record in the database.
+    get_database().execute(
+        "UPDATE artifacts SET metadata = '{\"edited\": true}', content = "
+        "REPLACE(content, 'artifact_sha256', 'artifact_sha256 ') "
+        "WHERE kind = 'model' AND name = ? AND version = ?",
+        (name, two.artifact.version),
+    )
+    refused = _predict(client, sample_features)
+    assert refused.status_code == 409
+    assert refused.json()["error"]["code"] == "no_valid_hallmark"
+
+    assert main(["release", "sweep", "--dry-run"]) == 0
+    assert "1 would change" in capsys.readouterr().out
+    assert main(["release", "sweep"]) == 0
+    swept = capsys.readouterr().out
+    assert two.id in swept and "rolled_back" in swept
+
+    served = _predict(client, sample_features)
+    assert served.status_code == 200, served.text
+    assert served.json()["hallmark_id"] == one.id
+    assert client.get(f"/api/v1/hallmarks/{two.id}").json()["status"] == "stale"

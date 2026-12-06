@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from assay.core.config import Settings, get_settings
-from assay.core.exceptions import NoValidHallmarkError
+from assay.core.exceptions import HallmarkStaleError, NoValidHallmarkError
 from assay.core.signing import Keyring, get_keyring
 from assay.core.utils import utcnow_iso
 from assay.registry.artifacts import ArtifactRepository
@@ -105,6 +105,8 @@ class Coverage:
     production: dict[int, Grant]
     # Why a version's hallmark does not serve, for the refusal message.
     refused: dict[int, str] = field(default_factory=dict)
+    # Versions the route served under a hallmark that has since gone stale.
+    stale: dict[int, str] = field(default_factory=dict)
     built_at: float = 0.0
     generation: int = 0
 
@@ -155,6 +157,17 @@ class ReleaseGuard:
         grant = coverage.grant(version, role)
         if grant is not None:
             return grant
+        if role == "traffic" and version in coverage.stale:
+            # The policy said refuse, or there was nothing valid to fall back to.
+            raise HallmarkStaleError(
+                f"{name} v{version} served route {route!r} under hallmark "
+                f"{coverage.stale[version]}, which has gone stale; nothing serves it until a "
+                "new hallmark is promoted",
+                route=route,
+                name=name,
+                version=version,
+                hallmark=coverage.stale[version],
+            )
         raise NoValidHallmarkError(
             self._refusal(coverage, route, name, version, role),
             route=route,
@@ -212,12 +225,15 @@ class ReleaseGuard:
         route = self.routes.find(route_name)
         traffic: dict[int, Grant] = {}
         shadow: dict[int, Grant] = {}
+        stale: dict[int, str] = {}
         if route is not None:
             for hallmark_id in (route.current, *route.traffic):
                 record = self.hallmarks.find(hallmark_id) if hallmark_id else None
                 grant = grant_of(record, ("production",)) if record is not None else None
                 if grant is not None:
                     traffic.setdefault(grant.version, grant)
+                elif record is not None and record.status is HallmarkStatus.STALE:
+                    stale.setdefault(record.artifact.version, record.id)
             for hallmark_id in route.shadow:
                 record = self.hallmarks.find(hallmark_id)
                 grant = grant_of(record, None) if record is not None else None
@@ -241,6 +257,7 @@ class ReleaseGuard:
             shadow=shadow,
             production=production,
             refused=refused,
+            stale={v: h for v, h in stale.items() if v not in traffic},
             built_at=time.monotonic(),
             generation=generation,
         )

@@ -298,20 +298,29 @@ digest, and the hallmark that names it goes stale.
 Staleness is detected three ways:
 
 1. Every registration looks up the hallmarks that depend on that name, right
-   after the write, in the same process.
+   after the write, in the same process. If that check fails, the
+   registration still stands and the sweep repeats it.
 2. The serving path re-checks the hallmarks it serves under, within the cache
-   window.
-3. A sweep (`assay release sweep`, and the automation loop every
-   `release.sweep_seconds`) re-checks every valid hallmark. It catches changes
-   made by another process or directly in the database.
+   window: status, signature, record, expiry and the artifact's digest. A
+   record edited behind Assay's back is refused at once.
+3. A sweep (`assay release sweep`, and the job runner's heartbeat every
+   `release.sweep_seconds`, 60 by default) re-checks every valid hallmark. It
+   catches changes made by another process or directly in the database.
+   `--dry-run` reports what would change; `--deep` also re-hashes each
+   model's file.
 
 What happens next is the `on_stale` setting of the policy in force:
 
 - `fallback`: the route returns to its previous valid hallmark (I9), as a
   rollback by `system`, and that rollback is audited. If no previous hallmark
-  is valid, the route refuses.
+  is valid, the route refuses. A model route falls back through the
+  deployment manager, so the provider routes the restored version too.
 - `refuse`: requests on the route get `hallmark_stale` (409) until a new
   hallmark is promoted.
+
+A refusing route writes a `route.refuse` audit event that says why. A revoked
+hallmark's routes react the same way, at once. A stale shadow serves nothing,
+so its route does not move; it is just no longer scored.
 
 **A new policy version re-decides before it stales anything.** Every valid
 hallmark that names an older version of the policy is decided again under the
@@ -331,6 +340,16 @@ So tightening the bar stops whatever no longer clears it. Loosening it never
 promotes anything, because only hallmarks that were already valid are
 re-decided. And no route goes dark just because the policy was edited.
 Registering a policy needs the approver role and is audited (Phase 1).
+
+"From the observations its checks recorded" means nothing is measured again. A
+model's thresholds are held against the metrics its version recorded. Its
+holdout comparison keeps the improvement it showed over the incumbent it was
+compared with then, held to the margin the new policy asks for. A policy that
+compares on another metric asks a question the record cannot answer, so the
+hallmark goes stale and a new one must be requested. A forced hallmark gets no
+special treatment: one that fails the new policy goes stale like any other. A
+re-issued hallmark lapses `max_age_days` after the original was issued, since
+re-issuing does not make its evidence younger.
 
 ## Invoke
 
@@ -399,8 +418,8 @@ upgraded. They are tamper-evident from that moment on, not before.
 
 On the command line: `assay hallmarks list|show|verify|request|revoke`,
 `assay hallmarks force` (CLI only), `assay keys show|rotate`,
-`assay routes list|show <route> [--history N]`, `assay release adopt` and
-`assay audit verify`. `assay deploy` takes `--hallmark`; `--force` is gone, and
+`assay routes list|show <route> [--history N]`, `assay release adopt`,
+`assay release sweep [--deep] [--dry-run]` and `assay audit verify`. `assay deploy` takes `--hallmark`; `--force` is gone, and
 says how to issue a forced hallmark and deploy under it instead.
 
 Kept, now pointed at hallmarks:

@@ -18,7 +18,7 @@ failed, so a refusal can be explained as well as a grant.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -137,6 +137,16 @@ class Decision:
             return None
         expiry = utcnow() + timedelta(days=self.max_age_days)
         return expiry.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+@dataclass(frozen=True)
+class Redecision:
+    """What deciding a valid hallmark again, under the policy in force, found."""
+
+    outcome: Literal["holds", "reissued", "pending", "stale"]
+    detail: str
+    # The re-issued hallmark, or the pending one waiting for a person.
+    successor: str | None = None
 
 
 def _failure_details(decision: Decision) -> list[dict[str, Any]]:
@@ -582,8 +592,226 @@ class DecisionService:
         )
 
     def revoke(self, hallmark_id: str, *, actor: str, reason: str) -> Hallmark:
-        """Withdraw a valid hallmark."""
-        return self.store.move(hallmark_id, HallmarkStatus.REVOKED, actor=actor, reason=reason)
+        """Withdraw a valid hallmark. The routes it serves react at once, as the
+        ``on_stale`` setting of the policy in force says."""
+        from assay.release.staleness import StalenessEngine
+
+        revoked = self.store.move(
+            hallmark_id, HallmarkStatus.REVOKED, actor=actor, reason=reason
+        )
+        reactions = StalenessEngine(
+            settings=self._settings,
+            store=self.store,
+            routes=self.routes,
+            repository=self.repository,
+            service=self,
+        ).react(revoked, actor="system", reason=f"revoked by {actor}: {reason}")
+        if reactions:
+            logger.warning(
+                "hallmark.revoked_routes_reacted",
+                extra={"hallmark": hallmark_id, "reactions": [r.__dict__ for r in reactions]},
+            )
+        return revoked
+
+    # -- deciding again ------------------------------------------------------- #
+    def redecide(self, record: Hallmark, *, actor: str, dry_run: bool = False) -> Redecision:
+        """Decide a valid hallmark again under the policy now in force.
+
+        From what it recorded, nothing re-measured: a model's thresholds against
+        the metrics, validation and drift its version recorded, and its holdout
+        comparison from the observation it recorded -- the incumbent it was
+        compared with then, the margin the policy asks for now. A prompt's
+        structural checks are run again. So loosening a policy never promotes
+        anything, and tightening it stops whatever no longer clears the bar.
+
+        - ``reissued``: every check passes and the policy needs no person the
+          hallmark lacked. A successor is signed under the policy, the old
+          hallmark is superseded and its routes move to the successor, in one
+          transaction.
+        - ``pending``: the checks pass but the policy now needs a person; a
+          pending successor waits for one. The caller marks the old one stale.
+        - ``stale``: a check fails, or the policy asks what it never recorded.
+        """
+        active = policy_for_scope(record.scope, self.settings, self.repository)
+        if active.reference.digest == record.policy.digest:
+            return Redecision("holds", "it was decided under the policy in force")
+        under = _policy_label(active)
+        if record.artifact.kind == ArtifactKind.MODEL.value:
+            checks = self._recheck_model(record, active)
+        else:
+            checks = self._recheck_prompt(record, active)
+        draft = HallmarkDraft(
+            id=new_hallmark_id(),
+            artifact=record.artifact,
+            scope=record.scope,
+            policy=active.reference,
+            evidence=tuple(record.evidence),
+            upstream=record.upstream,
+            checks=tuple(checks),
+            requested_by=record.requested_by or "unknown",
+            reason=f"re-decided under {under}; supersedes {record.id}",
+        )
+        if draft.failed_checks:
+            failed = ", ".join(
+                f"{c.name} ({c.detail})" if c.detail else c.name for c in draft.failed_checks
+            )
+            return Redecision("stale", f"it does not clear {under}: failed checks: {failed}")
+        expires_at = _expiry(record.issued_at, active.policy.release.max_age_days)
+        if expires_at is not None and expires_at <= utcnow():
+            return Redecision(
+                "stale",
+                f"under {under} it lapses {active.policy.release.max_age_days} days after it "
+                f"was issued, at {_iso(expires_at)}",
+            )
+        config = active.config
+        needs_human = (
+            record.scope.stage == "production"
+            and config.enabled
+            and config.require_manual_approval
+            and not record.approved_by
+        )
+        if needs_human:
+            if dry_run:
+                return Redecision("pending", f"{under} needs a person to approve it")
+            pending = self.store.record_request(
+                draft, HallmarkStatus.PENDING, f"{HUMAN_NEEDED}; it would succeed {record.id}"
+            )
+            return Redecision(
+                "pending",
+                f"{under} needs a person to approve it: pending successor {pending.id}",
+                pending.id,
+            )
+        if dry_run:
+            return Redecision("reissued", f"it clears {under}")
+        reason = f"re-issued under {under} as {draft.id}"
+        with self.store.db.transaction() as tx:
+            successor = self.store.issue(
+                draft,
+                approved_by=record.approved_by,
+                expires_at=_iso(expires_at),
+                actor=actor,
+                conn=tx,
+            )
+            self.store.move(
+                record.id,
+                HallmarkStatus.SUPERSEDED,
+                actor=actor,
+                reason=reason,
+                superseded_by=successor.id,
+                conn=tx,
+            )
+            self.routes.supersede(record.id, successor.id, actor=actor, reason=reason, conn=tx)
+        return Redecision("reissued", reason, successor.id)
+
+    def _recheck_model(self, record: Hallmark, active: ActivePolicy) -> list[Check]:
+        from assay.registry.context import endpoint_for
+        from assay.training.approval import evaluate_approval
+
+        version = self.registry.get(record.artifact.name, record.artifact.version)
+        recorded = facts_of(record)
+        approval = evaluate_approval(
+            version.metrics,
+            version.name,
+            version.version,
+            validation_passed=(
+                True if recorded.validation_passed is None else recorded.validation_passed
+            ),
+            drift_score=recorded.drift_score,
+            settings=self.settings,
+            policy=active,
+        )
+        checks = [
+            _route_check(
+                endpoint_for(version.name, self.settings),
+                record.scope.route,
+                "the model's endpoint",
+            )
+        ]
+        checks += [
+            _from_gate(c, validation_unknown=recorded.validation_passed is None)
+            for c in approval.checks
+        ]
+        if not active.config.enabled:
+            checks.append(
+                Check(name="gate", passed=False, blocking=False, detail=approval.reason)
+            )
+        elif record.scope.stage == "production":
+            checks.append(self._recorded_comparison(record, version, active))
+        return checks
+
+    def _recorded_comparison(
+        self, record: Hallmark, version: ModelVersion, active: ActivePolicy
+    ) -> Check:
+        """The holdout comparison a hallmark recorded, held to the policy's margin."""
+        from assay.training.approval import compare_to_production
+
+        config = active.config
+        recorded = next((c for c in record.checks if c.name == "holdout_comparison"), None)
+        observed = recorded.observed if recorded is not None else None
+        if not isinstance(observed, dict):
+            return Check(
+                name="holdout_comparison",
+                passed=False,
+                detail="it recorded no comparison with an incumbent (the gate was off when it "
+                "was issued); request a new hallmark",
+            )
+        if observed.get("basis") == "no_incumbent":
+            # Nothing to beat then; the candidate still needs the metric.
+            comparison = compare_to_production(
+                version.metrics,
+                None,
+                candidate_version=version.version,
+                settings=self.settings,
+                policy=active,
+            )
+            return Check(
+                name="holdout_comparison",
+                passed=comparison.candidate_is_better,
+                observed={**observed, "metric": comparison.metric},
+                threshold=comparison.min_improvement,
+                detail=f"no incumbent when it was issued: {comparison.reason}",
+            )
+        if observed.get("metric") != config.comparison_metric:
+            return Check(
+                name="holdout_comparison",
+                passed=False,
+                observed=observed,
+                detail=(
+                    f"it was compared on {observed.get('metric')!r}; the policy now compares on "
+                    f"{config.comparison_metric!r}, which it has no comparison for"
+                ),
+            )
+        improvement = observed.get("improvement")
+        passed = isinstance(improvement, int | float) and improvement >= config.min_improvement
+        shown = f"{improvement:+.4f}" if isinstance(improvement, int | float) else "unknown"
+        return Check(
+            name="holdout_comparison",
+            passed=passed,
+            observed=observed,
+            threshold=config.min_improvement,
+            detail=(
+                f"as recorded: {observed.get('metric')} improved by {shown} on the incumbent it "
+                f"was compared with; the policy asks for {config.min_improvement:.4f}"
+            ),
+        )
+
+    def _recheck_prompt(self, record: Hallmark, active: ActivePolicy) -> list[Check]:
+        from assay.llmops.prompts.spec import parse_prompt
+
+        artifact = self.repository.find(
+            record.artifact.kind, record.artifact.name, record.artifact.version
+        )
+        if artifact is None:
+            return [Check(name="artifact", passed=False, detail="its record is missing")]
+        request = request_of(record)
+        checks, _ = self._prompt_checks(
+            parse_prompt(artifact.content),
+            record.scope,
+            active,
+            request,
+            self._golden_set(request.golden_set),
+        )
+        return checks
 
     def force(self, request: HallmarkRequest, *, actor: str, reason: str) -> Hallmark:
         """An operator's override, from the CLI only: the checks run and are
@@ -636,6 +864,29 @@ def _compares(
         and comparison.baseline_version == against
         and comparison.policy.digest == active.reference.digest
     )
+
+
+def _policy_label(active: ActivePolicy) -> str:
+    reference = active.reference
+    if reference.source == "registered":
+        return f"policy {reference.name} v{reference.version} ({short(reference.digest)})"
+    return f"the profile's policy ({short(reference.digest)})"
+
+
+def _expiry(issued_at: str | None, max_age_days: int | None) -> datetime | None:
+    """When a hallmark issued at ``issued_at`` lapses under ``max_age_days``:
+    re-issuing it does not make its evidence any younger."""
+    if max_age_days is None or not issued_at:
+        return None
+    issued = datetime.fromisoformat(issued_at.replace("Z", "+00:00"))
+    return issued + timedelta(days=max_age_days)
+
+
+def _iso(value: datetime | None) -> str | None:
+    """A time in the store's ``...Z`` form."""
+    if value is None:
+        return None
+    return value.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
 def _route_check(expected: str, route: str, what: str) -> Check:

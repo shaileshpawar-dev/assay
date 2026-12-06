@@ -38,8 +38,9 @@ RouteKind = Literal["model", "prompt"]
 # ``traffic``: a strategy's step. ``promote``: a deployment completed and its
 # hallmark now serves. ``rollback``: back to an earlier hallmark. ``teardown``:
 # the route stopped serving. ``adopt``: written for a version that was serving
-# before routes existed (``assay release adopt``).
-RouteAction = Literal["traffic", "promote", "rollback", "teardown", "adopt"]
+# before routes existed (``assay release adopt``). ``supersede``: a hallmark
+# re-issued under a new policy takes the place of the one it supersedes.
+RouteAction = Literal["traffic", "promote", "rollback", "teardown", "adopt", "supersede"]
 _FIELDS = frozenset({"traffic", "shadow", "current", "previous"})
 
 
@@ -69,6 +70,23 @@ class Route(BaseModel):
         """Every hallmark the route names, the current one first."""
         named = (self.current, *self.traffic, *self.shadow, self.previous)
         return list(dict.fromkeys(h for h in named if h))
+
+    def replacing(self, old: str, new: str) -> dict[str, Any]:
+        """The changes that put ``new`` wherever the route names ``old``."""
+
+        def swap(hallmark: str | None) -> str | None:
+            return new if hallmark == old else hallmark
+
+        traffic: dict[str, float] = {}
+        for hallmark, weight in self.traffic.items():
+            key = swap(hallmark) or hallmark
+            traffic[key] = traffic.get(key, 0.0) + weight
+        return {
+            "current": swap(self.current),
+            "previous": swap(self.previous),
+            "traffic": traffic,
+            "shadow": [swap(h) for h in self.shadow],
+        }
 
     def state(self) -> dict[str, Any]:
         """What an audit event records of it."""
@@ -216,6 +234,16 @@ class RouteStore:
 
     def all(self) -> builtins.list[Route]:
         return [_route(row) for row in self.db.query(LIST_ROUTES_SQL)]
+
+    def naming(self, hallmark_id: str, conn: Connection | None = None) -> builtins.list[Route]:
+        """The routes that name ``hallmark_id`` anywhere: current, previous,
+        traffic or shadow."""
+        rows = (
+            conn.execute(LIST_ROUTES_SQL).fetchall()
+            if conn is not None
+            else self.db.query(LIST_ROUTES_SQL)
+        )
+        return [r for r in map(_route, rows) if hallmark_id in r.hallmark_ids()]
 
     def history(self, name: str, limit: int = 50) -> builtins.list[RouteChange]:
         """The route's revisions, newest first."""
@@ -401,6 +429,26 @@ class RouteStore:
                 current=serving,
                 previous=previous,
             )
+
+    def supersede(
+        self, old: str, new: str, *, actor: str, reason: str, conn: Connection
+    ) -> builtins.list[Route]:
+        """Put ``new`` in ``old``'s place on every route that names it, inside
+        the caller's transaction."""
+        return [
+            self.update(
+                route.name,
+                kind=route.kind,
+                action="supersede",
+                actor=actor,
+                reason=reason,
+                hallmark_id=new,
+                detail={"superseded": old},
+                conn=conn,
+                **route.replacing(old, new),
+            )
+            for route in self.naming(old, conn)
+        ]
 
     def teardown(self, name: str, *, actor: str, reason: str | None = None) -> Route | None:
         """Nothing serves on the route any more; its last hallmark becomes ``previous``."""

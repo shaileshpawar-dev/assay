@@ -425,6 +425,9 @@ class ReleaseConfig(BaseModel):
     trusted_public_keys: list[str] = Field(default_factory=list)
     # How long a serving process trusts a hallmark check before repeating it.
     cache_seconds: float = Field(default=2.0, ge=0, le=60)
+    # How often the job runner's heartbeat re-checks every valid hallmark's
+    # dependencies (docs/hallmarks.md, Staleness); 0 turns the sweep off.
+    sweep_seconds: float = Field(default=60.0, ge=0, le=86_400)
 
     def key_path(self, state_dir: Path) -> Path:
         path = Path(self.signing_key_path)

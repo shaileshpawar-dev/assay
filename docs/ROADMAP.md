@@ -74,7 +74,7 @@ Design: [hallmarks.md](hallmarks.md).
 - [x] One decision service issues hallmarks for models and prompts, check by check, with separation of duties where a human is required
 - [x] Routes owned by Assay: they move only through promote and rollback, and a direct stage move is refused with `alias_direct_move`
 - [ ] Every serving path resolves through a valid hallmark: prediction, pins, the registry fallback and invoke
-- [ ] Staleness engine, with the policy's `on_stale`: fallback or refuse
+- [x] Staleness engine, with the policy's `on_stale`: fallback or refuse
 - [ ] `POST /api/v1/invoke/{route}` serves prompt routes from an OpenAI-compatible endpoint
 - [x] Hash-chained audit log, with verification
 - [ ] Every bypass-matrix row closed so far has a passing named test

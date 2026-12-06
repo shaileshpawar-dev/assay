@@ -302,7 +302,23 @@ class ArtifactRepository:
                 author=author,
             )
         self._recorded(record, "artifact.register")
+        self._recheck_dependents(record)
         return record, True
+
+    def _recheck_dependents(self, record: Artifact) -> None:
+        """Hallmarks decided on this name are re-checked at once, in this process
+        (docs/hallmarks.md, Staleness). The registration stands either way: if
+        the check fails, the sweep repeats it."""
+        # The release layer sits above this one.
+        from assay.release.staleness import after_registration
+
+        try:
+            after_registration(record, self.db)
+        except Exception as exc:
+            logger.error(
+                "artifacts.dependents_check_failed",
+                extra={"artifact": record.key, "error": str(exc)},
+            )
 
     def record_model(
         self,

@@ -281,6 +281,7 @@ class JobRunner:
 
     def _beat(self) -> None:
         from assay.jobs.automation import claim_tick, run_tick
+        from assay.release.staleness import claim_sweep, run_sweep
 
         while not self._stop.wait(self.config.heartbeat_seconds):
             try:
@@ -294,6 +295,11 @@ class JobRunner:
                     run_tick(self.settings)
             except Exception as exc:
                 logger.error("automation.tick_failed", extra={"error": str(exc)})
+            try:
+                if claim_sweep(self.settings):
+                    run_sweep(self.settings)
+            except Exception as exc:
+                logger.error("release.sweep_failed", extra={"error": str(exc)})
 
     # -- recovery ------------------------------------------------------------------ #
     def recover(self) -> int:
