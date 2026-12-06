@@ -251,6 +251,20 @@ class PromotionRefusedError(HallmarkError):
     http_status = 409
 
 
+class CanaryRunningError(HallmarkError):
+    """A canary run is already moving the route: one run moves a route at a time."""
+
+    code = "canary_running"
+    http_status = 409
+
+
+class CanaryNotFoundError(HallmarkError):
+    """No such canary run, or none running on the route."""
+
+    code = "canary_not_found"
+    http_status = 404
+
+
 class AliasDirectMoveError(HallmarkError):
     """Stages and routes move only through promote and rollback."""
 

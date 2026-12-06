@@ -27,7 +27,7 @@ from assay.core.logging import get_logger
 
 logger = get_logger(__name__)
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
@@ -493,6 +493,35 @@ PORTABLE_SCHEMA_STATEMENTS: tuple[str, ...] = (
         PRIMARY KEY (route, revision)
     )
     """,
+    # ---------------- canary runs (v8, docs/gateway.md) -------------------- #
+    # The release controller's runs: a prompt canary stepped through shares
+    # of its route's traffic. ``revision`` is the route revision the run last
+    # wrote, ``results`` each step as it was judged. One run per route may be
+    # running: the partial unique index is the lock.
+    """
+    CREATE TABLE IF NOT EXISTS canary_runs (
+        id TEXT PRIMARY KEY,
+        route TEXT NOT NULL,
+        hallmark_id TEXT NOT NULL,
+        baseline_id TEXT NOT NULL,
+        steps TEXT NOT NULL,
+        step_seconds INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        step_index INTEGER NOT NULL,
+        step_started_at TEXT,
+        revision INTEGER NOT NULL,
+        results TEXT NOT NULL DEFAULT '[]',
+        outcome TEXT,
+        reason TEXT,
+        requested_by TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        finished_at TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_canary_runs_route ON canary_runs (route, created_at)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_canary_runs_running ON canary_runs (route) "
+    "WHERE status = 'running'",
 )
 
 

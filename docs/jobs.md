@@ -36,6 +36,11 @@ than a progress bar someone wrote.
   `jobs.stale_after_seconds` is failed, with its domain record, and the reason
   recorded. At startup, any run left without a job is reconciled the same way.
   Nothing is ever shown as progressing when nothing is running it.
+- **Prompt canaries ride the heartbeat, not the queue.** A release-controller
+  run mostly waits for its step's calls; as a job it would hold the one job
+  slot for its whole length. Each heartbeat advances every running run by one
+  judgement, in its own transaction, and a failure there is logged and never
+  stops the worker ([gateway.md](gateway.md#the-release-controller)).
 - **Cancellation is cooperative.** `POST /api/v1/jobs/{id}/cancel` sets a flag;
   the running code checks it between stages (and between canary steps) and
   stops cleanly. A cancelled canary puts all traffic back on the live version.

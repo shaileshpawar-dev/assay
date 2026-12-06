@@ -305,13 +305,15 @@ PAGES.routes = {
 async function routeDetail(name){
   const win = usageWindow();
   const res = await loadAll({ r:`/api/v1/routes/${routePath(name)}?history=50`,
-                              u:`/api/v1/routes/${routePath(name)}/usage?window=${win}` }, 0);
+                              u:`/api/v1/routes/${routePath(name)}/usage?window=${win}`,
+                              c:`/api/v1/routes/${routePath(name)}/canaries?limit=10` }, 0);
   if(!res.r.ok) return errorState(res.r.error, "routes");
   const r = res.r.data;
   const hm = r.hallmarks || {};
   const usage = r.kind !== "prompt" ? ""
     : card("Usage", sect(res.u, d => budgetNote(d.budget) + usageTable(d.hallmarks || []), "usage"),
            { flush:true, sub:`GET /api/v1/routes/{route}/usage · last ${win}`, right: windowPicker(win) });
+  const controller = r.kind !== "prompt" ? "" : controllerCard(r, res.c);
   const head = `<div class="grid g4">
       ${kpi("Kind", kindBadge(r.kind), `revision ${esc(String(r.revision))}`)}
       ${kpi("Current", hallmarkLink(r.current), r.current && hm[r.current] ? `v${esc(String(hm[r.current].version))}` : "nothing serves")}
@@ -364,6 +366,7 @@ async function routeDetail(name){
 
   return `<p style="margin:0 0 12px"><a href="#/routes">&larr; All routes</a></p>`
     + card(`Route ${r.name}`, head)
+    + controller
     + usage
     + playground
     + card("Hallmarks it names", hallmarks, { flush:true })
@@ -385,6 +388,112 @@ function invokeResult(body){
       ${(body.shadows || []).length ? ` · mirrored to ${body.shadows.length} shadow(s)` : ""}
       ${maskedNote(body.masked)}</p>`;
 }
+/* ------------------------------------------------------- Release controller */
+/* A stepped canary on a prompt route: the run in progress, if any, with the
+   calls its step has had against the calls it needs, and every run before it.
+   The controller judges on the job runner's heartbeat, so the figures are as
+   of its last tick. */
+const CANARY_TONE = { running:"info", settled:"ok", withdrawn:"bad", inconclusive:"warn",
+                      cancelled:"mute", interrupted:"warn", failed:"bad" };
+const STEP_TONE = { watching:"info", held:"ok", broke:"bad", too_few_calls:"warn", stopped:"mute" };
+function canaryBadge(status){ return badge(status || "unknown", CANARY_TONE[status] || "mute", status === "running"); }
+function stepBadge(outcome){ return badge(String(outcome || "—").replace(/_/g, " "), STEP_TONE[outcome] || "mute"); }
+function shareOf(w){ return `${Number(w)}%`; }
+function untilText(v){
+  const s = Math.round((new Date(v).getTime() - Date.now()) / 1000);
+  if(!isFinite(s)) return "";
+  if(s <= 0) return "now";
+  if(s < 90) return `${s} s`;
+  if(s < 5400) return `${Math.round(s / 60)} min`;
+  return `${(s / 3600).toFixed(1)} h`;
+}
+/* What the policy in force holds the canary's calls to. */
+function sloNote(slo){
+  if(!slo) return "";
+  const held = [`error rate at most ${pct(slo.max_error_rate)}`,
+                `invalid outputs at most ${pct(slo.max_invalid_output_rate)}`];
+  if(slo.max_cost_per_1k_usd != null) held.push(`cost per 1,000 calls at most ${usd(slo.max_cost_per_1k_usd)}`);
+  if(slo.max_p95_latency_ms != null) held.push(`p95 latency at most ${ms(slo.max_p95_latency_ms)}`);
+  return `<p class="dim" style="font-size:12px;margin:10px 0 0">Held to ${held.join(", ")}, once a step has
+    ${esc(String(slo.min_calls_per_step))} calls: the policy in force, read again at every judgement.
+    A breach withdraws the canary at once.</p>`;
+}
+function canaryStepsTable(run){
+  return table([
+    { label:"Step", render:s => `${esc(String(s.step))} <span class="dim">${esc(shareOf(s.weight))}</span>` },
+    { label:"Calls", num:true, render:s => int(s.calls) },
+    { label:"Errors", num:true, render:s => pct(s.error_rate) },
+    { label:"Invalid", num:true, render:s => pct(s.invalid_output_rate) },
+    { label:"Per 1,000 calls", num:true, render:s => usd(s.cost_per_1k_usd) },
+    { label:"p95", num:true, render:s => ms(s.latency_p95_ms) },
+    { label:"Outcome", render:s => stepBadge(s.outcome) + ((s.breaches || []).length
+        ? `<div class="dim" style="font-size:12px;margin-top:3px">${s.breaches.map(b => esc(b.text)).join("<br>")}</div>` : "") },
+    { label:"Started", render:s => when(s.started_at) },
+  ], run.results || [], { id:"canarysteps", empty:"No step has started." });
+}
+function canaryRunning(run, slo){
+  const step = (run.results || [])[run.step_index] || {};
+  const need = slo ? slo.min_calls_per_step : null;
+  const ends = run.step_ends_at ? new Date(run.step_ends_at).getTime() : NaN;
+  const time = !isFinite(ends) ? [NA, "&nbsp;"]
+    : Date.now() < ends ? [`${esc(untilText(run.step_ends_at))} left`, `of ${esc(String(run.step_seconds))} s`]
+    : [`up`, `waits for calls until ${when(run.waits_until)}`];
+  return `<div class="grid g4">
+      ${kpi("Step", `${esc(String(run.step))} of ${esc(String(run.of))}`,
+            `${esc(shareOf(run.weight))} of the route's calls · ${esc(run.steps.map(shareOf).join(" → "))}`)}
+      ${kpi("Canary", hallmarkLink(run.hallmark_id), `against ${hallmarkLink(run.baseline_id)}`)}
+      ${kpi("Calls this step", int(step.calls || 0),
+            need != null ? `of the ${esc(String(need))} a judgement needs` : "&nbsp;")}
+      ${kpi("Step time", time[0], time[1])}
+    </div>
+    ${sloNote(slo)}
+    <div style="margin-top:12px">${canaryStepsTable(run)}</div>
+    <div class="actions" style="margin-top:12px">
+      <button class="btn danger" data-canary-cancel="${esc(run.route)}">Stop the canary…</button></div>
+    <p class="dim" style="font-size:12px;margin:8px 0 0">Started by <span class="mono">${esc(run.requested_by || "—")}</span>
+      ${ago(run.created_at)}${run.reason ? ` · ${esc(run.reason)}` : ""}. Stopping leaves the route as this step left it.</p>`;
+}
+function canaryRuns(runs){
+  return table([
+    { label:"Run", render:x => `<span class="mono">${esc(x.id)}</span>` },
+    { label:"Canary", render:x => hallmarkLink(x.hallmark_id) },
+    { label:"Steps", render:x => (x.results || []).map(s => `${esc(shareOf(s.weight))} ${stepBadge(s.outcome)}`).join(" ")
+        + (x.steps || []).slice((x.results || []).length).map(w => ` <span class="dim">${esc(shareOf(w))}</span>`).join("") },
+    { label:"Status", sort:x => x.status, render:x => canaryBadge(x.status) },
+    { label:"Outcome", render:x => x.outcome ? `<span class="dim">${esc(x.outcome)}</span>` : NA },
+    { label:"By", render:x => `<span class="mono">${esc(x.requested_by || "—")}</span>` },
+    { label:"Started", sort:x => x.created_at, render:x => when(x.created_at) },
+  ], runs, { id:"canaryruns", sortKey:"Started", sortDir:"desc",
+             empty:"No canary has run on this route." });
+}
+function controllerCard(route, res){
+  return card("Release controller", sect(res, d => {
+    const runs = d.runs || [];
+    const running = runs.find(x => x.status === "running");
+    // A share left with another hallmark (a run stopped where it stood, or one given by hand):
+    // the controller takes that hallmark on again, and refuses any other until the split is gone.
+    const others = Object.entries(route.traffic || {})
+      .filter(([id, w]) => id !== route.current && Number(w) > 0).map(([id]) => id);
+    const split = !others.length ? ""
+      : `<div class="note warn" style="margin:0 0 10px">The route still splits its calls with
+          ${others.map(hallmarkLink).join(", ")}. ${others.length === 1
+            ? "A run may take it on again, from its first share; any other hallmark is refused until it is promoted or rolled back."
+            : "No run starts until the split is promoted or rolled back."}</div>`;
+    const start = others.length > 1 ? ""
+      : `<div class="actions"><button class="btn pri" data-canary-start="${esc(route.name)}">Run a canary…</button></div>`;
+    const top = running ? canaryRunning(running, d.slo)
+      : !route.current ? `<div class="note">Nothing serves this route yet: promote a hallmark directly first,
+          so a canary has a current hallmark to be measured against.</div>`
+      : `<p class="dim" style="margin:0 0 10px;font-size:12.5px">A canary takes a rising share of the route's
+          calls, step by step, and is held to the policy's SLOs at every step: it is withdrawn the moment its own
+          calls breach them, and serves the route once the last step, always 100%, holds.</p>${split}${start}`;
+    // With nothing running, the last run step by step: what each step saw, and what broke.
+    const last = !running && runs.length ? `<h4 style="margin:18px 0 8px">The last run, step by step</h4>
+        ${canaryStepsTable(runs[0])}` : "";
+    return top + last + `<h4 style="margin:18px 0 8px">Runs</h4>` + canaryRuns(runs);
+  }, "release controller"), { sub:"GET /api/v1/routes/{route}/canaries" });
+}
+
 /* Which guardrail patterns masked part of the prompt or the answer. */
 function maskedNote(masked){
   const m = masked || {};
@@ -418,6 +527,33 @@ function wireRouteActions(){
       return p;
     },
     confirm:"Promote", success:"Route moved.",
+  }));
+  document.querySelectorAll("[data-canary-start]").forEach(b => b.onclick = () => runAction({
+    title:`Run a canary on ${b.dataset.canaryStart}`,
+    body:`The hallmark takes each share in turn for the step's time, and moves on only once its own calls
+      held the policy's SLOs. The last step is always 100%: after it, the hallmark serves the route.
+      Leave a field empty for the deployment settings' default.`,
+    extra:`<label for="cnh">Hallmark id</label><input id="cnh" type="text" data-field="hallmark_id" placeholder="hm_…">
+      <label for="cns">Shares, percent</label><input id="cns" type="text" data-field="steps" placeholder="e.g. 10, 50, 100">
+      <label for="cnt">Seconds per step</label><input id="cnt" type="number" min="1" max="86400" data-field="step_seconds" placeholder="e.g. 300">
+      <label for="cnr">Reason</label><input id="cnr" type="text" data-field="reason" maxlength="500">`,
+    path:`/api/v1/routes/${routePath(b.dataset.canaryStart)}/canary`,
+    payload: f => {
+      const p = { hallmark_id: (f.hallmark_id || "").trim(), reason: (f.reason || "").trim() };
+      const steps = String(f.steps || "").split(/[\s,]+/).filter(Boolean).map(Number);
+      if(steps.length) p.steps = steps;
+      if(f.step_seconds) p.step_seconds = Number(f.step_seconds);
+      return p;
+    },
+    confirm:"Start", success:"Canary started: its first step is live.",
+  }));
+  document.querySelectorAll("[data-canary-cancel]").forEach(b => b.onclick = () => runAction({
+    title:`Stop the canary on ${b.dataset.canaryCancel}?`,
+    body:"The run stops where it is. The route keeps the split this step gave it; roll back to take the canary out.",
+    extra:`<label for="cnc">Reason</label><input id="cnc" type="text" data-field="reason" maxlength="500" value="stopped from the console">`,
+    path:`/api/v1/routes/${routePath(b.dataset.canaryCancel)}/canary/cancel`,
+    payload: f => ({ reason: (f.reason || "").trim() }), confirm:"Stop", danger:true,
+    success:"Canary stopped.",
   }));
   const go = $("#invgo"), where = $("#invwhere"), out = $("#invout");
   if(go) go.onclick = async () => {

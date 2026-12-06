@@ -23,6 +23,7 @@ from assay.core.exceptions import (
     ModelFileMismatchError,
     NoValidHallmarkError,
     PromotionRefusedError,
+    UpstreamError,
 )
 from assay.release.hallmarks import HallmarkStatus
 from tests.bypass.support import (
@@ -457,6 +458,66 @@ def test_b19_a_route_past_its_budget_is_refused_until_the_period_resets(
     prompt_route.repo.db.execute("UPDATE llm_traces SET created_at = ?", (yesterday,))
     invoke(PROMPT_ROUTE, TICKET, key="tomorrow", request_id="r9")
     assert len(prompt_route.upstream.requests) == 2
+
+
+def test_b20_a_canary_that_breaks_its_slos_is_withdrawn_at_the_step_that_broke_them(
+    prompt_route,
+):
+    from assay.release.controller import WITHDRAWN, CanaryController
+    from assay.release.invoke import HALLMARK_HEADER, pick
+    from assay.release.routes import get_route_store
+
+    _gateway(prompt_route.repo, slo={"min_calls_per_step": 5})
+    current = prompt_route.hallmark
+    canary = prompt_hallmark(
+        register_prompt(prompt_route.repo, parameters={"max_tokens": 150}).version
+    )
+
+    # The canary's upstream fails every call; the current hallmark's never does.
+    def answer(request):
+        from assay.llmops.stub_upstream import reply
+
+        if request.headers.get(HALLMARK_HEADER) == canary.id:
+            return httpx.Response(500, json={"error": {"message": "overloaded"}})
+        status, body = reply(json.loads(request.content))
+        return httpx.Response(status, json=body)
+
+    prompt_route.upstream.answer = answer
+    controller = CanaryController()
+    run = controller.start(
+        PROMPT_ROUTE, canary.id, steps=[10, 50, 100], step_seconds=3600, actor="carol"
+    )
+    routes = get_route_store()
+    traffic = routes.get(PROMPT_ROUTE).traffic
+    keys = [
+        k
+        for k in (f"user-{i}" for i in range(2000))
+        if pick(traffic, PROMPT_ROUTE, k) == canary.id
+    ]
+    for i, key in enumerate(keys[:5]):
+        with pytest.raises(UpstreamError):
+            prompt_route.invoker.invoke(PROMPT_ROUTE, TICKET, key=key, request_id=f"r{i}")
+
+    # Judged on the step's own calls, long before its hour is up.
+    run = controller.advance(run.id)
+
+    assert run.status == WITHDRAWN and run.step_index == 0
+    route = routes.get(PROMPT_ROUTE)
+    assert (route.current, route.traffic) == (current.id, {current.id: 100.0})
+    # At no revision did the canary have more than its first share.
+    assert max(c.traffic.get(canary.id, 0.0) for c in routes.history(PROMPT_ROUTE)) == 10.0
+    # The run is over: nothing more advances the canary, however long it waits.
+    from datetime import timedelta
+
+    from assay.core.utils import utcnow
+
+    assert controller.advance(run.id, now=utcnow() + timedelta(days=1)).status == WITHDRAWN
+    assert routes.get(PROMPT_ROUTE).revision == route.revision
+    for i, key in enumerate(keys[:5]):
+        answered = prompt_route.invoker.invoke(
+            PROMPT_ROUTE, TICKET, key=key, request_id=f"s{i}"
+        )
+        assert answered.target.record.id == current.id
 
 
 def test_b21_a_secret_in_a_call_is_blocked_before_it_is_sent_and_never_stored(prompt_route):

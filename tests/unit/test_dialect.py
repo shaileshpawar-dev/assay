@@ -17,6 +17,7 @@ from assay.core.db import PORTABLE_SCHEMA_STATEMENTS, POST_MIGRATION_STATEMENTS
 from assay.gateway.budgets import BUDGET_SQL
 from assay.llmops.token_tracking import BACKFILL_SELECT_SQL, BACKFILL_UPDATE_SQL
 from assay.registry.artifacts import REPOSITORY_SQL
+from assay.release.controller import CANARY_SQL
 from assay.release.hallmarks import _FILTERS, HALLMARK_SQL, list_sql
 from assay.release.routes import ROUTE_SQL
 from assay.release.usage import USAGE_SQL
@@ -45,6 +46,7 @@ STATEMENTS = [
     *ROUTE_SQL,
     *USAGE_SQL,
     *BUDGET_SQL,
+    *CANARY_SQL,
     BACKFILL_SELECT_SQL,
     BACKFILL_UPDATE_SQL,
     # The hallmark listing with every filter, and with none.
@@ -93,6 +95,17 @@ def test_every_route_statement_is_checked():
         if name.endswith("_SQL") and isinstance(value, str)
     }
     assert constants == set(ROUTE_SQL)
+
+
+def test_every_canary_statement_is_checked():
+    import assay.release.controller as controller
+
+    constants = {
+        value
+        for name, value in vars(controller).items()
+        if name.endswith("_SQL") and isinstance(value, str)
+    }
+    assert constants == set(CANARY_SQL)
 
 
 @pytest.mark.parametrize(

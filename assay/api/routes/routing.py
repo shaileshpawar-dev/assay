@@ -5,7 +5,9 @@ route. It points at hallmarks, never at artifacts, and moves only through
 promote and rollback. A model route is promoted by a deployment job, so every
 strategy, health gate and rollback of the deployment manager applies. A
 prompt route has nothing to load, so it moves in one audited route write
-(:mod:`assay.release.promotion`).
+(:mod:`assay.release.promotion`), or in steps under the release controller,
+which holds a canary's own calls to the policy's SLOs at every step
+(:mod:`assay.release.controller`).
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from assay.api.security import request_actor
 from assay.core.exceptions import HallmarkError, PromotionRefusedError
 from assay.deployment.manager import get_deployment_manager
 from assay.gateway.budgets import budget_view
+from assay.release.controller import MAX_STEP_SECONDS, MAX_STEPS, CanaryController
 from assay.release.guard import hallmark_problem
 from assay.release.hallmarks import get_hallmark_store
 from assay.release.promotion import PromptRoutes
@@ -46,6 +49,23 @@ class RouteRollbackBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reason: str = Field(default="manual rollback", max_length=500)
+
+
+class CanaryBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    hallmark_id: str = Field(pattern=r"^hm_[0-9a-f]{32}$")
+    # Shares of traffic, rising; 100 is added when they stop short of it. By
+    # default the deployment settings' canary steps and step time.
+    steps: list[float] | None = Field(default=None, min_length=1, max_length=MAX_STEPS)
+    step_seconds: int | None = Field(default=None, ge=1, le=MAX_STEP_SECONDS)
+    reason: str = Field(default="", max_length=500)
+
+
+class CanaryCancelBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(default="", max_length=500)
 
 
 def _hallmarks(route: Route) -> dict[str, Any]:
@@ -165,6 +185,75 @@ def rollback(
         endpoint_name=route, reason=payload.reason, actor=actor
     )
     return result.model_dump(mode="json")
+
+
+@router.post(
+    "/{route:path}/canary/cancel",
+    summary="Stop the canary running on a route; the route stays as its last step left it",
+)
+def cancel_canary(
+    route: str,
+    request: Request,
+    payload: CanaryCancelBody = Body(default=CanaryCancelBody()),
+) -> dict[str, Any]:
+    run = CanaryController().cancel(route, actor=request_actor(request), reason=payload.reason)
+    return {"run": run.view(), "route": _view(get_route_store().get(route))}
+
+
+@router.post(
+    "/{route:path}/canary",
+    status_code=201,
+    summary="Run a prompt canary in steps, held to the policy's SLOs",
+)
+def start_canary(route: str, payload: CanaryBody, request: Request) -> dict[str, Any]:
+    """Record a canary run and write its first step at once. The run then
+    advances on the job runner's heartbeat: to the next share once a step has
+    held for its time, back to the current hallmark on a breach of the
+    policy's ``gateway.slo``, and to the route's current hallmark after the
+    last step (docs/gateway.md, The release controller)."""
+    record = get_hallmark_store().get(payload.hallmark_id)
+    if record.scope.route != route:
+        raise HallmarkError(
+            f"hallmark {record.id} covers route {record.scope.route!r}, not {route!r}",
+            hallmark=record.id,
+            route=route,
+        )
+    if record.artifact.kind != "prompt":
+        raise PromotionRefusedError(
+            "a model route's canary is a deployment, with its own steps and health gates: "
+            f"POST /api/v1/routes/{route}/promote with strategy canary",
+            route=route,
+        )
+    run = CanaryController().start(
+        route,
+        record.id,
+        steps=payload.steps,
+        step_seconds=payload.step_seconds,
+        actor=request_actor(request),
+        reason=payload.reason,
+    )
+    return {"run": run.view(), "route": _view(get_route_store().get(route))}
+
+
+@router.get("/{route:path}/canaries", summary="The release controller's runs on a route")
+def list_canaries(route: str, limit: int = Query(default=20, ge=1, le=200)) -> dict[str, Any]:
+    """Newest first, each with its steps as they were judged. ``slo`` is what
+    the running canary, if there is one, is judged by now: the policy in force
+    for its scope, which the controller reads afresh at every judgement."""
+    found = get_route_store().get(route)
+    controller = CanaryController()
+    runs = controller.runs_on(found.name, limit)
+    running = controller.running_on(found.name)
+    slo = None
+    if running is not None:
+        record = get_hallmark_store().get(running.hallmark_id)
+        slo = controller.slo(record).model_dump(mode="json")
+    return {
+        "route": found.name,
+        "count": len(runs),
+        "runs": [run.view() for run in runs],
+        "slo": slo,
+    }
 
 
 @router.get(

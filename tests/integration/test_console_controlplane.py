@@ -442,6 +442,67 @@ def test_usage_shows_guardrails_and_the_routes_budget(api_client):
     assert active["decision_digest"] == active["digest"]  # the profile's: no gateway section
 
 
+def test_prompt_routes_show_the_release_controller(api_client):
+    """Phase 3 (docs/gateway.md, The release controller): a prompt route shows
+    the canary running on it -- its step and share, the calls the step has had
+    against the calls a judgement needs, the SLOs it is held to -- and every
+    run before it, and starts or stops a canary only through the API."""
+    from assay.release import controller
+
+    body = _joined(api_client)
+    route = _function_source(body, "async function routeDetail(")
+    assert "/canaries?limit=10`" in route and "controllerCard(r, res.c)" in route
+    running = _function_source(body, "function canaryRunning(")
+    for field in (
+        "step_index",
+        "min_calls_per_step",
+        "step_ends_at",
+        "waits_until",
+        "baseline_id",
+    ):
+        assert field in running, field
+    steps = _function_source(body, "function canaryStepsTable(")
+    for figure in (
+        "calls",
+        "error_rate",
+        "invalid_output_rate",
+        "cost_per_1k_usd",
+        "latency_p95_ms",
+        "breaches",
+    ):
+        assert figure in steps, figure
+    slo = _function_source(body, "function sloNote(")
+    for rule in (
+        "max_error_rate",
+        "max_invalid_output_rate",
+        "max_cost_per_1k_usd",
+        "max_p95_latency_ms",
+        "min_calls_per_step",
+    ):
+        assert rule in slo, rule
+    wire = _function_source(body, "function wireRouteActions(")
+    assert "/canary`" in wire and "/canary/cancel`" in wire
+    # The card offers a run only where the controller would take one: it reads
+    # the route's split, as the controller does.
+    card = _function_source(body, "function controllerCard(")
+    assert "route.traffic" in card and "data-canary-start" in card
+
+    # Every status the controller writes, and every step outcome, has a colour.
+    start = body.index("const CANARY_TONE")
+    tones = body[start : body.index("};", body.index("const STEP_TONE"))]
+    statuses = (
+        controller.RUNNING,
+        controller.SETTLED,
+        controller.WITHDRAWN,
+        controller.INCONCLUSIVE,
+        controller.CANCELLED,
+        controller.INTERRUPTED,
+        controller.FAILED,
+    )
+    for name in (*statuses, "watching", "held", "broke", "too_few_calls", "stopped"):
+        assert f"{name}:" in tones, name
+
+
 def test_what_may_serve_is_read_from_hallmarks_not_the_registry_stage(api_client):
     """The release guard reads hallmarks; the registry stage is a compatibility view.
 

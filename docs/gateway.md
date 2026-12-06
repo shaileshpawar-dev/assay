@@ -163,28 +163,90 @@ a language model.
 
 ## The release controller
 
-A prompt canary can now be run by Assay:
+A prompt canary can now be run by Assay, in steps, each held to the policy's
+SLOs:
 
 ```
 assay routes canary support/summary hm_… --steps 10,50,100 --step-seconds 300
 ```
 
-It runs as a job. At each step the controller:
+**It runs on a tick, not as a job.** Each API process has one job worker,
+and `jobs.max_running` is 1 by default: a canary that slept through its steps
+as a job would hold that slot for its whole length, and no training or
+deployment could start meanwhile. A run is a row instead (`canary_runs`), and
+the job runner's heartbeat (every `jobs.heartbeat_seconds`, 10 s by default)
+advances every running run by one short judgement. Each judgement is one
+database transaction, so the ticks of two processes take turns; and at most
+one run per route can be running, which a partial unique index enforces, not
+just the code. The CLI's foreground mode judges too, as it waits; the ticks
+and the CLI take turns the same way.
 
-1. writes the route's traffic (`{current: 100 - share, canary: share}`), with
-   the route's revision as the expected one, so a concurrent move fails it
-   rather than being overwritten;
-2. waits for the step and collects the canary's own calls in the step;
-3. holds them to the route's SLOs in the policy (below). Fewer calls than
-   `min_calls_per_step` cannot prove anything: the step says so and waits
-   out up to one more step's time for them, then refuses to advance;
-4. on a breach, **withdraws** the canary -- its share goes back to the
-   current hallmark, as for a revoked canary -- and records which SLO broke,
-   with the figures, in the route's history and the audit log.
+A run starts only on a route that a current hallmark serves, and that no
+other hallmark shares (the canary itself may hold a share already, from a run
+stopped where it stood); the canary must be able to take live traffic there
+(a valid production hallmark for the route, whose dependencies hold). The
+shares rise, end at 100% (added when they stop short of it), and number at
+most ten, 100% included. At each step the controller:
 
-After the last step the canary becomes the route's `current` hallmark and the
-one before it `previous`. A cancelled job leaves the route as the last step
-left it, and says so. One controller moves a route at a time.
+1. writes the route's traffic (`{current: 100 - share, canary: share}`) as an
+   ordinary audited route write, with the revision it last wrote as the
+   expected one. A route moved by anyone else -- a promote, a rollback, the
+   stale sweep -- ends the run **interrupted**, and the route is left as that
+   move left it: the controller never overwrites someone else's write;
+2. collects the canary's own live calls since the step started (shadow calls
+   answer nobody, and do not count);
+3. holds them to the policy's `gateway.slo` (below), read again at every
+   judgement, so a change to the policy applies from the next tick. Once the
+   step has `min_calls_per_step` calls, a breach **withdraws** the canary at
+   once, even before the step's time is up: its share goes back to the
+   current hallmark, and the SLO that broke is recorded with the figures, in
+   the route's history and the audit log;
+4. when the step's time is up and it held, asks the promotion check again --
+   the canary may have been revoked, or a dependency may have changed -- and
+   moves to the next share. After the last step the canary becomes the
+   route's `current` hallmark, and the one before it `previous`: the run has
+   **settled**.
+
+Fewer calls than `min_calls_per_step` cannot prove anything either way. The
+step waits up to its time again for them, then the run ends **inconclusive**,
+and the route keeps the canary's share: the run says how many calls came, so
+the operator can promote, roll back or run again with longer steps.
+
+| Run status | What happened | The route |
+|---|---|---|
+| `running` | A step is in progress | The step's split |
+| `settled` | Every step held | The canary is `current` |
+| `withdrawn` | A step broke the SLOs, or the canary can no longer serve | The current hallmark takes all of it again |
+| `inconclusive` | Too few calls in twice a step's time | As the step left it |
+| `interrupted` | Someone else moved the route | As they left it |
+| `cancelled` | An operator stopped the run | As the step left it |
+| `failed` | An unexpected error | Left as it stood |
+
+Every route write names the run (`controller` in the audit detail) and is
+made in the name of whoever started it; the run's own events are audited as
+`canary.started` and `canary.<status>`. Each step keeps its figures -- calls,
+errors, invalid outputs, cost per 1,000 calls, p95 latency -- and its
+breaches, so a finished run shows what each step saw.
+
+- **API**: `POST /api/v1/routes/{route}/canary` starts a run (201;
+  `hallmark_id`, optional `steps`, `step_seconds` and `reason`; the
+  deployment settings' `canary_steps` and `canary_step_seconds` by default)
+  and writes its first step at once. `POST /api/v1/routes/{route}/canary/cancel`
+  stops it. `GET /api/v1/routes/{route}/canaries` lists the runs, newest
+  first, with `slo`: what the running canary is judged by now. A second run
+  on the same route is refused with `canary_running` (409); a cancel with
+  nothing running with `canary_not_found` (404). A model route's canary is a
+  deployment, with its own steps and health gates (`promote` with strategy
+  `canary`), and is refused here.
+- **CLI**: `assay routes canary <route> <hallmark>` starts a run and follows
+  it, printing each step's judgement, and exits 0 when it settles, 3
+  otherwise; Ctrl-C cancels it. `--detach` leaves it to the API's heartbeat.
+  `assay routes canaries <route>` lists the runs; `assay routes
+  canary-cancel <route>` stops one.
+- **Console**: a prompt route's page has a Release controller card: the step,
+  its share, the calls it has against the calls a judgement needs, the time
+  left and the SLOs, the steps so far, every earlier run, and Run and Stop
+  buttons.
 
 An **injected breach** is how the gate is tested: the stub upstream can fail
 a share of calls, slow them, inflate their token counts, or break their
@@ -372,9 +434,9 @@ key-scoping gate item is ticked only after they pass there.
 | B21 | A call carries a secret or a card number upstream | Blocked or masked by the policy's guardrails |
 
 The rows are in [the bypass matrix](hallmarks.md#bypass-matrix) with the
-rest, each closed by a named test as its step lands: B19 and B21 in step 4.
-A team key calling a governed model group directly is B07, closed by key
-scoping.
+rest, each closed by a named test as its step lands: B19 and B21 in step 4,
+B20 in step 5. A team key calling a governed model group directly is B07,
+closed by key scoping.
 
 ## Steps
 
@@ -387,8 +449,8 @@ Each step is a local commit with its tests.
    upstream and records TTFT.
 4. The policy's `gateway` section, digest-neutral at its defaults; budgets
    and guardrails under `direct`.
-5. The release controller: stepped canaries as a job, SLO checks, withdraw
-   or settle; API, CLI and console.
+5. The release controller: stepped canaries on the job runner's heartbeat,
+   SLO checks, withdraw or settle; API, CLI and console.
 6. The gateway contract, with invoke's call path moved behind it as the
    `direct` adapter.
 7. The `litellm` adapter and the fake: deployments per hallmark, metadata and

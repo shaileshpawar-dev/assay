@@ -512,6 +512,9 @@ at any OpenAI-compatible server (Ollama, vLLM, LiteLLM).
 | `GET /api/v1/routes`, `GET /api/v1/routes/{route}` | viewer | Routes, with their hallmarks and history |
 | `POST /api/v1/routes/{route}/promote` | engineer | Move a route to a hallmark. A model route: a deployment job (202). A prompt route: `direct`, `canary` with `weight`, or `shadow`, moved at once (200) |
 | `POST /api/v1/routes/{route}/rollback` | engineer | Return the route to its previous valid hallmark |
+| `GET /api/v1/routes/{route}/usage`, `GET /api/v1/hallmarks/{id}/usage` | viewer | Phase 3: calls, errors, invalid outputs, cost per 1,000 calls and latency per hallmark, over a `window` ([gateway.md](gateway.md#usage-per-hallmark)) |
+| `POST /api/v1/routes/{route}/canary`, `.../canary/cancel` | engineer | Phase 3: run a prompt canary in steps held to the policy's SLOs, or stop it ([gateway.md](gateway.md#the-release-controller)): 201; 409 `canary_running` or `promotion_refused`; 404 `canary_not_found` |
+| `GET /api/v1/routes/{route}/canaries` | viewer | Phase 3: the release controller's runs on a route, newest first, with the SLOs the running one is judged by |
 | `POST /api/v1/invoke/{route}` | engineer | Render the hallmarked prompt and call its upstream: 200 with `valid`; 404 `route_not_found`; 409 `no_valid_hallmark` or `hallmark_stale`; 422 `prompt_render_failed`, or `guardrail_blocked` (Phase 3); 429 `budget_exceeded` with `Retry-After` (Phase 3); 502 `upstream_failed` |
 | `GET /api/v1/resolve/{route}?key=` | viewer | Where a split key lands, and whether it would be served |
 | `GET /api/v1/audit/verify` | viewer | Verify the audit hash chain |
@@ -522,7 +525,9 @@ On the command line: `assay hallmarks list|show|verify|request|revoke`,
 `assay routes promote <route> <hallmark> [--strategy] [--weight]` (prompt
 routes), `assay routes rollback <route>`, `assay routes invoke <route>
 [--vars JSON] [--var name=value] [--key]`, `assay routes resolve <route> <key>`,
-`assay release adopt`,
+`assay routes canary <route> <hallmark> [--steps] [--step-seconds]
+[--detach]`, `assay routes canaries <route>` and `assay routes canary-cancel
+<route>` (Phase 3), `assay release adopt`,
 `assay release sweep [--deep] [--dry-run]` and `assay audit verify`. `assay deploy` takes `--hallmark`; `--force` is gone, and
 says how to issue a forced hallmark and deploy under it instead.
 
@@ -588,7 +593,7 @@ a finished phase is left open. CI runs them as their own lane.
 | B17 | Add or edit a gateway deployment behind Assay's back | Reconcile restores it, and audits the repair | 3 | open |
 | B18 | Grant a key access to governed model groups outside Assay | The scoping check reports it (`gateway.scope_breach`) | 3 | open |
 | B19 | Spend past a route's budget | Refused with `budget_exceeded` until the period resets | 3 | `test_b19_a_route_past_its_budget_is_refused_until_the_period_resets` |
-| B20 | Let a canary that breaks its SLOs reach 100% | Withdrawn at the step that broke them | 3 | open |
+| B20 | Let a canary that breaks its SLOs reach 100% | Withdrawn by the release controller at the step that broke them | 3 | `test_b20_a_canary_that_breaks_its_slos_is_withdrawn_at_the_step_that_broke_them` |
 | B21 | Send a secret or a card number upstream in a call | Blocked or masked by the policy's guardrails, and never stored | 3 | `test_b21_a_secret_in_a_call_is_blocked_before_it_is_sent_and_never_stored` |
 
 B15 and B16 are additions to the blueprint's matrix. B17 to B21 are Phase 3's

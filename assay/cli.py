@@ -1113,6 +1113,125 @@ def cmd_routes_usage(args: argparse.Namespace) -> int:
     return 0
 
 
+def _canary_shares(text: str) -> list[float]:
+    """``--steps``: shares such as ``10,50,100``. A word that is not a number
+    is a usage error, not a traceback; the controller checks the rest."""
+    try:
+        return [float(share) for share in text.split(",") if share.strip()]
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"shares such as 10,50,100, not {text!r}") from None
+
+
+def _canary_step_line(run: Any, step: Any) -> str:
+    """One step of a canary run, on one line."""
+    where = f"step {step.step} of {len(run.steps)} ({step.weight:g}%)"
+    if step.outcome == "watching":
+        return f"{where}: started {step.started_at}"
+
+    def share(value: float | None) -> str:
+        return "-" if value is None else f"{value:.1%}"
+
+    figures = (
+        f"{step.calls} calls, errors {share(step.error_rate)}, invalid "
+        f"{share(step.invalid_output_rate)}, per 1k "
+        f"{'-' if step.cost_per_1k_usd is None else f'${step.cost_per_1k_usd:.4f}'}, p95 "
+        f"{'-' if step.latency_p95_ms is None else f'{step.latency_p95_ms:g}ms'}"
+    )
+    broke = "; ".join(b["text"] for b in step.breaches)
+    return f"{where}: {step.outcome.replace('_', ' ')} ({figures})" + (
+        f": {broke}" if broke else ""
+    )
+
+
+def _canary_progress(run: Any, printed: set[tuple[int, str]]) -> None:
+    """Print each step's start and verdict once."""
+    for step in run.results:
+        if (step.step, step.outcome) not in printed:
+            printed.add((step.step, step.outcome))
+            print("  " + _canary_step_line(run, step))
+
+
+def cmd_routes_canary(args: argparse.Namespace) -> int:
+    import time
+
+    from assay.core.exceptions import CanaryNotFoundError
+    from assay.release.controller import RUNNING, SETTLED, CanaryController, shares_text
+
+    controller = CanaryController()
+    run = controller.start(
+        args.route,
+        args.hallmark_id,
+        steps=args.steps,
+        step_seconds=args.step_seconds,
+        actor="cli",
+        reason=args.reason or "",
+    )
+    printed: set[tuple[int, str]] = set()
+    if not args.json:
+        print(
+            f"canary run {run.id}: {run.hallmark_id} on {run.route}, {shares_text(run.steps)}, "
+            f"{run.step_seconds} s a step; {run.baseline_id} takes the rest"
+        )
+        _canary_progress(run, printed)
+    if args.detach:
+        if args.json:
+            _out(run.view(), as_json=True)
+        else:
+            print(
+                "detached: the API's job runner advances the run on its heartbeat; follow it "
+                f"with `assay routes canaries {run.route}`"
+            )
+        return 0
+    try:
+        while run.status == RUNNING:
+            time.sleep(min(5.0, float(run.step_seconds)))
+            run = controller.advance(run.id)
+            if not args.json:
+                _canary_progress(run, printed)
+    except KeyboardInterrupt:
+        try:
+            run = controller.cancel(run.route, actor="cli", reason="stopped at the terminal")
+        except CanaryNotFoundError:  # it ended meanwhile
+            run = controller.get(run.id)
+    if args.json:
+        _out(run.view(), as_json=True)
+    else:
+        print(run.outcome)
+    return 0 if run.status == SETTLED else 3
+
+
+def cmd_routes_canaries(args: argparse.Namespace) -> int:
+    from assay.release.controller import CanaryController, shares_text
+    from assay.release.routes import get_route_store
+
+    route = get_route_store().get(args.route)
+    runs = CanaryController().runs_on(route.name, args.limit)
+    if args.json:
+        _out({"route": route.name, "runs": [run.view() for run in runs]}, as_json=True)
+        return 0
+    if not runs:
+        print(f"no canary has run on route {route.name}")
+    for run in runs:
+        _rule(f"{run.id}  {run.status}  {run.hallmark_id}  {shares_text(run.steps)}")
+        print(f"  started by {run.requested_by or '-'} at {run.created_at}")
+        for step in run.results:
+            print("  " + _canary_step_line(run, step))
+        if run.outcome:
+            print(f"  {run.outcome}")
+    return 0
+
+
+def cmd_routes_canary_cancel(args: argparse.Namespace) -> int:
+    from assay.release.controller import CanaryController
+
+    run = CanaryController().cancel(args.route, actor="cli", reason=args.reason or "")
+    if args.json:
+        _out(run.view(), as_json=True)
+    else:
+        print(run.outcome)
+    return 0
+
+
 def cmd_hallmarks_show(args: argparse.Namespace) -> int:
     from assay.core.digest import short
     from assay.release.hallmarks import get_hallmark_store
@@ -1565,6 +1684,43 @@ def build_parser() -> argparse.ArgumentParser:
     rrollback.add_argument("route")
     rrollback.add_argument("--reason", default="manual rollback")
     rrollback.set_defaults(func=cmd_routes_rollback)
+    rcanary = routes_sub.add_parser(
+        "canary",
+        help="run a prompt canary in steps, held to the policy's SLOs at every step",
+    )
+    rcanary.add_argument("route")
+    rcanary.add_argument("hallmark_id")
+    rcanary.add_argument(
+        "--steps",
+        type=_canary_shares,
+        help="shares of traffic, rising, such as 10,50,100; 100 is added if missing "
+        "(default: the deployment settings' canary steps)",
+    )
+    rcanary.add_argument(
+        "--step-seconds",
+        type=int,
+        help="how long each step lasts (default: the deployment settings' canary step time)",
+    )
+    rcanary.add_argument("--reason")
+    rcanary.add_argument(
+        "--detach",
+        action="store_true",
+        help="start the run and return; the API's job runner advances it",
+    )
+    rcanary.set_defaults(func=cmd_routes_canary)
+    rcanaries = routes_sub.add_parser(
+        "canaries", help="the release controller's runs on a route, newest first"
+    )
+    rcanaries.add_argument("route")
+    rcanaries.add_argument("--limit", type=int, default=10)
+    rcanaries.set_defaults(func=cmd_routes_canaries)
+    rcancel = routes_sub.add_parser(
+        "canary-cancel",
+        help="stop the canary running on a route; the route stays as its last step left it",
+    )
+    rcancel.add_argument("route")
+    rcancel.add_argument("--reason")
+    rcancel.set_defaults(func=cmd_routes_canary_cancel)
     rinvoke = routes_sub.add_parser(
         "invoke", help="call a prompt route, as POST /api/v1/invoke/{route} does"
     )

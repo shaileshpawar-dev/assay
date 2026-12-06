@@ -345,7 +345,7 @@ def test_an_existing_database_gains_the_artifacts_table_on_open(tmp_path):
         record, _ = repo.register("policy", "upgraded", {"min_f1": 0.6})
         assert repo.get("policy", "upgraded", 1) == record
         version = database.scalar("SELECT value FROM schema_meta WHERE key = 'schema_version'")
-        assert version == str(SCHEMA_VERSION) == "7"
+        assert version == str(SCHEMA_VERSION) == "8"
         columns = {row[1] for row in database.query("PRAGMA table_info(gate_decisions)")}
         assert "policy" in columns  # v4: the policy each decision was made under
         columns = {row[1] for row in database.query("PRAGMA table_info(audit_log)")}
@@ -353,5 +353,7 @@ def test_an_existing_database_gains_the_artifacts_table_on_open(tmp_path):
         columns = {row[1] for row in database.query("PRAGMA table_info(llm_traces)")}
         assert {"hallmark_id", "ttft_ms"} <= columns  # v6: usage per hallmark
         assert "guardrail" in columns  # v7: what the guardrails did to each call
+        columns = {row[1] for row in database.query("PRAGMA table_info(canary_runs)")}
+        assert {"route", "status", "step_index", "revision"} <= columns  # v8: canary runs
     finally:
         database.close()

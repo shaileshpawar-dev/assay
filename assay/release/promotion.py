@@ -162,7 +162,7 @@ class PromptRoutes:
                 f"a prompt route is promoted with {', '.join(STRATEGIES)}, not {strategy!r}",
                 route=route_name,
             )
-        self._check(route_name, record, strategy)
+        self.check(route_name, record, strategy)
         before = self.routes.find(route_name)
         expected = before.revision if before is not None else 0
         detail: dict[str, Any] = {"strategy": strategy}
@@ -218,8 +218,10 @@ class PromptRoutes:
             **changes,
         )
 
-    def _check(self, route_name: str, record: Hallmark, strategy: str) -> None:
-        """The hallmark covers this route, serves, and still holds."""
+    def check(self, route_name: str, record: Hallmark, strategy: str) -> None:
+        """Refuse unless the hallmark covers this route, may serve it with
+        ``strategy``, and still holds. The release controller asks again
+        before each larger share it gives a canary."""
         if record.artifact.kind != "prompt":
             raise PromotionRefusedError(
                 f"hallmark {record.id} covers a {record.artifact.kind}; a prompt route takes "
