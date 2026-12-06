@@ -34,7 +34,7 @@ Every phase must keep these true.
 | 0 | Stabilise and rename: green CI, honest docs, roles-based auth, the name Assay | 10 CI jobs green; writes need a key | In progress |
 | 1 | Unified artifacts and policies: one registry for models, prompts, endpoint configs, judges and golden sets, content-addressed; policies as versioned code | Digest property tests pass | Gate met locally, not merged |
 | 2 | Hallmarks and enforcement: signed decisions, routes owned by Assay, staleness, prompt invoke path | Every bypass-matrix row closed by a test | Gate met locally, not merged |
-| 3 | Governed gateway: LiteLLM as the data plane, hallmark-driven canary and shadow, budgets, guardrails | Auto-rollback on an injected breach | Planned |
+| 3 | Governed gateway: LiteLLM as the data plane, hallmark-driven canary and shadow, budgets, guardrails | Auto-rollback on an injected breach | In progress |
 | 4 | Golden sets and paired evaluation: bootstrap intervals, minimum detectable effect, refusal on noise | Type-I ≤ 5% and power ≥ 80% in simulation | Planned |
 | 5 | Calibrated judges: agreement with human labels (English and Japanese) as a gate precondition | An uncalibrated judge cannot gate | Planned |
 | 6 | Online evaluation and LLM drift, checked against hidden labels | A planted regression is rolled back online | Planned |
@@ -82,6 +82,18 @@ Design: [hallmarks.md](hallmarks.md).
 - [x] A tampered hallmark or audit event fails verification
 - [x] The console decides what may serve from hallmarks, with Hallmarks and Routes pages and the audit chain's verdict
 - [x] A local run, end to end: train, hallmark, deploy, a prompt route invoked through the stub, a canary, and a revoked canary withdrawn, its share back on the current hallmark (`scripts/release_smoke.py` in CI)
+
+## Phase 3 gate
+
+Design: [gateway.md](gateway.md).
+
+- [ ] Cost per 1,000 calls is visible per hallmark, with error rate, latency and TTFT (API, CLI, console)
+- [ ] A canary steps 10% → 50% → 100% under Assay's control, and is withdrawn on an injected error-rate breach and on an injected cost breach
+- [ ] Budgets and guardrails come from the policy, and every policy written before Phase 3 keeps its digest
+- [ ] The controller writes one gateway deployment per hallmark, removes it after its traffic, and restores one edited behind its back
+- [ ] A direct call to a governed model group with a team key is refused, against a real LiteLLM proxy and not only the fake
+- [ ] Every new bypass-matrix row (B17–B21) has a passing named test
+- [ ] A local run, end to end, through the stub upstream (`scripts/gateway_smoke.py` in CI)
 
 ## Out of scope
 

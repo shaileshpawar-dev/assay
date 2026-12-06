@@ -1,0 +1,321 @@
+# Governed gateway
+
+Phase 3 of the [roadmap](ROADMAP.md). This page is the design; the README
+describes a capability as working only once its gate item is ticked.
+
+## Why
+
+Phase 2 made every prompt call answerable to a hallmark, but three things are
+still missing:
+
+- A canary moves only when someone promotes it again. Nothing watches the
+  canary's own calls, and nothing takes it out when they go wrong.
+- Nothing caps what a route spends, and nothing stops a call carrying a
+  secret or a card number to the upstream.
+- The upstream is a plain OpenAI-compatible URL. Anyone who can reach it can
+  call the model with their own prompt, and Assay never sees the call.
+
+Phase 3 puts a **gateway** between Assay and the upstream models and lets
+Assay drive it. LiteLLM is the production data plane. A local adapter does
+the same job without it, so the phase runs and is tested on one machine.
+
+## The shape
+
+```
+caller ──► Assay invoke ──► gateway adapter ──► upstream model
+            │  split, guard,      │  direct: Assay enforces
+            │  render, check      │  litellm: LiteLLM enforces,
+            │                     │  under deployments Assay writes
+            ▼                     ▼
+         trace per call ◄─── cost, latency, TTFT, guardrail verdict
+            │
+            ▼
+   release controller: canary steps, SLO checks, withdraw or settle
+```
+
+Assay stays the control plane. Routes, hallmarks and policies decide what
+serves; the gateway carries calls and enforces limits. Nothing the gateway
+holds is ever read back as a decision.
+
+### The split stays in Assay
+
+A prompt canary is two prompt *versions*, and each renders different
+messages. LiteLLM's weighted routing picks a deployment after the messages
+are written, so it cannot choose between versions. Assay therefore keeps
+placing each call by its split key, as in Phase 2: one key lands on one
+hallmark for as long as the traffic stays the same, and the release guard
+authorises that hallmark before anything is rendered.
+
+The gateway carries **one deployment per hallmark** a route names, in a
+model group of its own (`assay/<route>/<hallmark id>`). The route's weight is
+recorded on it (`model_info.assay_weight`), so the gateway's own views show
+the split, but the gateway does not apply it. This refines the blueprint's
+"weighted deployments for canaries": weights that LiteLLM applied would pick
+an upstream for messages already rendered from one version, and the other
+version's callers would get the wrong prompt.
+
+For the same reason a prompt **shadow** stays in Assay. LiteLLM's
+`silent_model` mirrors the same messages to another model; a shadow prompt
+version has different messages. Assay renders and sends them itself after the
+caller has its answer, as in Phase 2, through the shadow hallmark's own
+deployment, so the shadow's spend is recorded under its own hallmark.
+`silent_model` becomes the shadow mechanism when endpoint configurations get
+their own routes (Phase 7), where only the model changes.
+
+## Adapters
+
+`gateway.adapter` chooses one:
+
+| | `direct` (default) | `litellm` |
+|---|---|---|
+| Calls | The endpoint in `invoke.endpoints`, as in Phase 2 | The LiteLLM proxy, with Assay's service key, to the hallmark's own model group |
+| Deployments | None | One per hallmark a route names, written and removed by the controller |
+| Budgets | Assay sums the route's cost per window and refuses | A tag budget per route, rendered from the policy |
+| Guardrails | Assay's built-in checks, in process | LiteLLM's built-in content filter, rendered from the policy |
+| Key scoping | The upstream should be reachable only from Assay (network placement) | Governed groups only with Assay's service key; other keys are checked |
+| Cost | Assay's price table | LiteLLM's `x-litellm-response-cost` when present, else Assay's table |
+
+Both adapters answer the same contract, and the gate items for the
+canary and for cost per 1,000 calls hold on both. The key-scoping gate item is
+a `litellm` item: it is about keys the gateway issues.
+
+Under `direct`, Assay checks the budget and guardrails at its own invoke
+boundary, as the release guard checks hallmarks. It routes nothing, balances
+nothing and issues no keys, so it is not a second gateway: the roadmap leaves
+a home-grown gateway out of scope, and LiteLLM is the gateway.
+
+## Usage per hallmark
+
+Every call is already traced with its hallmark, route, prompt digest,
+latency, tokens and cost (Phase 2). Phase 3 aggregates the traces per
+hallmark over a window:
+
+| Figure | From |
+|---|---|
+| calls, errors, error rate | trace status; shadows are counted apart |
+| invalid outputs | the output-schema check |
+| cost, **cost per 1,000 calls** | per-call cost |
+| latency p50 and p95 | per-call latency |
+| TTFT p50 and p95 | time to the first streamed token, when the call streams |
+| guardrail blocks and masks | the guardrail verdict on the call |
+
+`GET /api/v1/hallmarks/{id}/usage?window=…` and
+`GET /api/v1/routes/{route}/usage` serve them; `assay hallmarks usage` prints
+them; the Hallmarks and Routes pages show them. Under `litellm`, the trace
+also records the deployment that served the call (`x-litellm-model-id`) and
+LiteLLM's call id, so a trace can be matched with LiteLLM's spend log.
+
+**TTFT.** Invoke streams from the upstream (`stream: true`, with
+`stream_options.include_usage` for the token counts) and records the time to
+the first content chunk, then assembles the whole answer before the output
+check. The caller still gets one answer; streaming to the caller is not in
+this phase. An upstream that does not stream is called without it, and TTFT
+is then not recorded rather than guessed.
+
+## The release controller
+
+A prompt canary can now be run by Assay:
+
+```
+assay routes canary support/summary hm_… --steps 10,50,100 --step-seconds 300
+```
+
+It runs as a job. At each step the controller:
+
+1. writes the route's traffic (`{current: 100 - share, canary: share}`), with
+   the route's revision as the expected one, so a concurrent move fails it
+   rather than being overwritten;
+2. waits for the step and collects the canary's own calls in the step;
+3. holds them to the route's SLOs in the policy (below). Fewer calls than
+   `min_calls_per_step` cannot prove anything: the step says so and waits
+   out up to one more step's time for them, then refuses to advance;
+4. on a breach, **withdraws** the canary -- its share goes back to the
+   current hallmark, as for a revoked canary -- and records which SLO broke,
+   with the figures, in the route's history and the audit log.
+
+After the last step the canary becomes the route's `current` hallmark and the
+one before it `previous`. A cancelled job leaves the route as the last step
+left it, and says so. One controller moves a route at a time.
+
+An **injected breach** is how the gate is tested: the stub upstream can fail
+a share of calls, slow them, or inflate their token counts, for calls whose
+prompt carries a marker. Only the canary's edited prompt carries it, so only
+the canary breaks.
+
+## Policy: SLOs, budgets and guardrails
+
+The policy gains a `gateway` section:
+
+```yaml
+gateway:
+  slo:                       # what a canary's calls must hold at every step
+    max_error_rate: 0.05
+    max_invalid_output_rate: 0.10
+    max_cost_per_1k_usd: null   # null: not checked
+    max_p95_latency_ms: null
+    min_calls_per_step: 20
+  budget:                    # per route
+    max_usd: null            # null: no budget
+    period: day              # day, week or month, in UTC
+  max_tokens: null           # a cap on every call's max_tokens
+  guardrails:
+    patterns:                # built in, no external service
+      - {name: email, action: mask, on: input}
+      - {name: aws_access_key, action: block, on: [input, output]}
+      - {regex: "EMP-[0-9]{6}", name: employee_id, action: mask, on: input}
+    blocked_words: []
+```
+
+**A section added later does not move existing digests.** A policy's digest
+covers its content with defaults filled in. The `gateway` section is left out
+of that content while every field in it holds its default, so every Phase 2
+policy keeps its digest and no hallmark is decided again on upgrade. A test
+pins the digest of every profile's derived policy.
+
+**Budgets.** Under `direct`, a call is refused with `budget_exceeded` (429,
+with `Retry-After` until the window resets) once the route's cost in the
+current window reaches `max_usd`. Shadows count against the route's budget:
+they cost the same. Under `litellm`, the route's budget is a LiteLLM tag
+budget (`assay-route:<route>`, `max_budget`, `budget_duration`), and
+LiteLLM's 422 `budget_exceeded` is reported the same way.
+
+**Guardrails.** The built-in patterns are the ones LiteLLM's content filter
+ships (`email`, `us_phone`, `us_ssn`, `visa`, `mastercard`, `amex`,
+`aws_access_key`, `aws_secret_key`, `github_token`) plus regexes. `mask`
+replaces a match with `[NAME_REDACTED]` before the call (input) or before
+the output check (output); `block` refuses the call with `guardrail_blocked`
+(422) and names the pattern, never the matched text. Under `litellm`, the
+same rules are rendered as a `litellm_content_filter` guardrail. A pure
+function renders them, and its output is checked against a fixture.
+
+## Under LiteLLM
+
+### What the controller writes
+
+For every hallmark a prompt route names (current, canary and shadow):
+
+```json
+{
+  "model_name": "assay/support/summary/hm_…",
+  "litellm_params": {"model": "<upstream model>", "api_base": "<upstream>",
+                     "api_key": "os.environ/<name>"},
+  "model_info": {"id": "hm_…", "access_groups": ["assay-governed"],
+                 "assay_managed": true, "assay_route": "support/summary",
+                 "assay_weight": 20.0, "assay_spec": "sha256:…"}
+}
+```
+
+`assay_spec` is the digest of everything above it, so a deployment edited in
+the gateway is told from one Assay wrote. Upstream secrets are named by
+environment variable, never written into the gateway's database.
+
+**Order.** A hallmark's deployment is written before any traffic reaches it,
+and removed only after its traffic has gone: promote writes the deployment,
+then the route; rollback and withdrawal write the route, then remove the
+deployment. A call can therefore never land on a missing deployment.
+
+**Reconciling.** After every route move, and in the release sweep, the
+controller compares what the routes need with what the gateway holds
+(`GET /model/info`, entries with `assay_managed`). It creates what is
+missing, removes what no route names, and restores what was edited, and each
+repair is an audit event (`gateway.reconcile`). A governed group the gateway
+holds but no route needs is removed, not adopted.
+
+### Keys
+
+- Assay's **service key** is a virtual key whose models are the
+  `assay-governed` access group. It is the only key Assay uses for calls.
+- `assay gateway keys create --team …` issues team keys that never name a
+  governed group or the access group.
+- The **scoping check** (in the sweep, and `assay gateway check`) lists the
+  gateway's keys and reports any key other than the service key that could
+  reach a governed group, including a key with no model list at all, which
+  LiteLLM reads as "every model". It is reported, with the key's alias and
+  never the key, as `gateway.scope_breach`.
+- The gate test calls a governed group with a team key and expects LiteLLM's
+  refusal (`Invalid model for key`).
+
+The master key is used only for admin calls, comes from the environment, and
+is never logged. Every call carries the hallmark id, route, variant and
+prompt digest in `metadata`, and the tags `assay`, `assay-route:<route>` and
+`assay-hallmark:<id>`, so LiteLLM's spend log and metrics can be cut by
+hallmark too.
+
+### Running it
+
+A Compose profile `gateway` adds LiteLLM, PostgreSQL and Redis, each pinned
+by image digest. LiteLLM is pinned to a version checked against its
+[March 2026 security update](https://docs.litellm.ai/blog/security-update-march-2026):
+1.82.7 and 1.82.8 were malicious uploads and are never used. LiteLLM runs
+with `STORE_MODEL_IN_DB=True` so the controller can write deployments.
+
+Until those images are pulled, the `litellm` adapter is tested against a
+**fake** (`assay/gateway/fake_litellm.py`): the subset of LiteLLM's admin and
+proxy API that Assay uses, with key scoping, tag budgets, the content filter
+and the response headers. It is labelled a fake everywhere it appears, and a
+test that passes against it is not evidence about LiteLLM itself. The same
+tests run against a real proxy when `ASSAY_GATEWAY_LIVE_URL` is set, and the
+key-scoping gate item is ticked only after they pass there.
+
+## Failure
+
+- The gateway unreachable: the call fails with `upstream_unavailable` (502).
+  Assay does not fall back to calling the upstream directly: that would skip
+  the gateway's budgets and guardrails.
+- A reconcile that fails leaves the route as it was written and retries in
+  the sweep. A canary whose deployment cannot be written does not start.
+- A trace that cannot be written never fails the call (as in Phase 2); a
+  canary step with too few traced calls refuses to advance.
+
+## Bypass matrix additions
+
+| Row | Bypass | Closed by |
+|---|---|---|
+| B17 | A gateway deployment added or edited behind Assay's back | Reconcile restores it, and audits the repair |
+| B18 | A team key calls a governed model group directly | The gateway refuses it; the scoping check reports any key that could |
+| B19 | A route spends past its budget | Refused with `budget_exceeded` |
+| B20 | A canary that breaks its SLOs reaches 100% | Withdrawn at the step that broke them |
+| B21 | A call carries a secret or a card number upstream | Blocked or masked by the policy's guardrails |
+
+## Steps
+
+Each step is a local commit with its tests.
+
+1. This design, and the Phase 3 gate items in the roadmap.
+2. Usage per hallmark: aggregation, API, CLI and console; cost per 1,000
+   calls.
+3. The stub upstream: fault injection and streaming; invoke streams from the
+   upstream and records TTFT.
+4. The policy's `gateway` section, digest-neutral at its defaults; budgets
+   and guardrails under `direct`.
+5. The release controller: stepped canaries as a job, SLO checks, withdraw
+   or settle; API, CLI and console.
+6. The gateway contract, with invoke's call path moved behind it as the
+   `direct` adapter.
+7. The `litellm` adapter and the fake: deployments per hallmark, metadata and
+   tags, header ingestion, tag budgets, the content filter, keys and the
+   scoping check, reconcile and its audit.
+8. The Compose profile pinned by digest, and the live tests, skipped unless
+   `ASSAY_GATEWAY_LIVE_URL` is set. Pulling the images is the user's call.
+9. Docs, the README, `scripts/gateway_smoke.py` in CI, and a local run.
+
+## Tests
+
+- **Unit**: usage aggregation, policy digests unchanged, budgets and their
+  windows, each guardrail pattern, the rendering to LiteLLM, the
+  controller's step logic with a fake clock, reconcile diffs.
+- **Integration**: the usage endpoints; a stepped canary through the stub,
+  breaking on an injected error rate and on an injected cost; the `litellm`
+  adapter against the fake.
+- **Bypass**: one named test per new row.
+- **Live** (opt-in): the same `litellm` tests against a real proxy.
+
+## Not in Phase 3
+
+- Endpoint configurations as artifacts, with routes of their own and
+  LiteLLM-weighted model canaries and `silent_model` shadows (Phase 7).
+- Deciding a canary by a paired statistical test rather than by thresholds
+  (Phase 4).
+- LLM judges (Phase 5).
+- Streaming answers to the caller.
+- Managing teams, users and their budgets beyond the keys Assay issues.
