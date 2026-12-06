@@ -33,6 +33,7 @@ from assay.api.routes import (
     policies,
     predictions,
     retraining,
+    routing,
     training,
 )
 from assay.api.security import AuthMiddlewareState
@@ -347,6 +348,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(artifacts.router)
     app.include_router(policies.router)
     app.include_router(hallmarks.router)
+    app.include_router(routing.router)
 
     # The console is a handful of static assets rather than one giant inlined
     # file. Mounted read-only from inside the image; the auth middleware

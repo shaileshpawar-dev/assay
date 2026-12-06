@@ -20,7 +20,7 @@ from typing import Any
 from sklearn.pipeline import Pipeline
 
 from assay.core.config import DataConfig, Settings, get_settings
-from assay.core.exceptions import ModelNotLoadedError
+from assay.core.exceptions import ModelFileMismatchError, ModelNotLoadedError
 from assay.core.logging import get_logger
 from assay.core.signature import ModelSignature
 from assay.core.storage import resolve_uri_to_local
@@ -128,6 +128,7 @@ class ModelCache:
     def _load(self, model_name: str, version: int) -> LoadedModel:
         model_version: ModelVersion = self.registry.get(model_name, version)
         local_path = self._materialise(model_version)
+        self._check_file(model_version, local_path)
 
         try:
             import joblib
@@ -195,6 +196,49 @@ class ModelCache:
             },
         )
         return loaded
+
+    @staticmethod
+    def _check_file(model_version: ModelVersion, path: Path) -> None:
+        """B15: a file loads only if its bytes hash to its artifact record.
+
+        Checked before it is deserialised. A version with no record has no
+        hallmark either, so nothing serves it; it may still be loaded to be
+        evaluated, as the holdout comparison does.
+        """
+        from assay.core.digest import file_sha256
+        from assay.registry.artifacts import ArtifactKind, ArtifactRepository
+
+        record = ArtifactRepository().find(
+            ArtifactKind.MODEL, model_version.name, model_version.version
+        )
+        if record is None:
+            return
+        expected = record.content.get("artifact_sha256")
+        if not record.verify() or not isinstance(expected, str):
+            raise ModelFileMismatchError(
+                f"the artifact record of {model_version.key} no longer matches its digest; "
+                "its file is not loaded",
+                model=model_version.name,
+                version=model_version.version,
+            )
+        actual = file_sha256(path)
+        if actual != expected:
+            logger.error(
+                "model_cache.file_mismatch",
+                extra={
+                    "model": model_version.name,
+                    "version": model_version.version,
+                    "expected_sha256": expected,
+                    "actual_sha256": actual,
+                },
+            )
+            raise ModelFileMismatchError(
+                f"the file of {model_version.key} does not hash to the SHA-256 in its "
+                f"artifact record (recorded {expected[:12]}, found {actual[:12]}); it is "
+                "not loaded",
+                model=model_version.name,
+                version=model_version.version,
+            )
 
     def _materialise(self, model_version: ModelVersion) -> Path:
         """Get a local path for the artifact, downloading from S3 if needed."""

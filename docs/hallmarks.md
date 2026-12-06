@@ -208,7 +208,14 @@ and after, and the hallmark.
 **Model routes** keep the deployment manager, with its strategies, jobs and
 health gates. A deployment now names the hallmark it rolls out. Every traffic
 change a strategy makes is written to the route first, and is refused if any
-version in it has no hallmark.
+version in it has no hallmark. The provider that applies the change is wrapped
+(`assay/deployment/governed.py`), so no strategy step, rollback or restore can
+reach it any other way. Each version in a change is carried by, in order: the
+deployment's own hallmark, for its candidate; a hallmark the route already
+names for that version; the newest valid hallmark for it. If the provider then
+fails to apply the change, the route is written back, with a reason that says
+so. A deployment that succeeds settles the route: its hallmark becomes
+`current`, and the one before it `previous`.
 
 **Prompt routes** are promoted directly by the API: `direct`, `canary` with a
 weight, or `shadow`. Stepped canaries arrive with the gateway in Phase 3.
@@ -237,6 +244,23 @@ Every serving path resolves through the route:
   it is deserialised.
 - **Prompts.** `POST /api/v1/invoke/{route}` and `GET /api/v1/resolve/{route}`;
   see [Invoke](#invoke).
+
+While a rollout moves, the route's `current` hallmark keeps serving: its
+traffic is written before the provider applies it, so for a moment the
+provider still routes the split it had.
+
+A route with no traffic -- nothing has been deployed under a hallmark yet --
+serves only what a valid `production` hallmark covers. A fresh install serves,
+because training asks for production hallmarks; a deployment made before
+routes existed refuses until it is adopted (see [Upgrading](#upgrading)).
+
+Answers name the hallmark they were served under (`hallmark_id`), and report
+its stage as `model_stage`. The registry's stage follows the hallmark, but a
+model loaded before a deployment moved its stage would still carry the old
+one.
+
+A version with no artifact record still loads, for the holdout comparison.
+Nothing serves it: a hallmark needs the record.
 
 Each request checks validity against a cache that holds an answer for at most
 `release.cache_seconds` (default 2). The cache is cleared by every change this
@@ -374,13 +398,19 @@ upgraded. They are tamper-evident from that moment on, not before.
 | `GET /api/v1/audit/verify` | viewer | Verify the audit hash chain |
 
 On the command line: `assay hallmarks list|show|verify|request|revoke`,
-`assay hallmarks force` (CLI only), `assay keys show|rotate` and
-`assay audit verify`.
+`assay hallmarks force` (CLI only), `assay keys show|rotate`,
+`assay routes list|show <route> [--history N]`, `assay release adopt` and
+`assay audit verify`. `assay deploy` takes `--hallmark`; `--force` is gone, and
+says how to issue a forced hallmark and deploy under it instead.
 
 Kept, now pointed at hallmarks:
 
 - `POST /api/v1/models/{name}/versions/{v}/approve` requests the hallmark for
-  the model's route, or approves the pending one.
+  the model's route, or approves the pending one: 200 with a valid hallmark
+  (the stage follows it), 202 while it waits for an approver, 409
+  `gate_refused` with every failed check.
+- `POST /api/v1/models/{name}/versions/{v}/stage` still archives, demotes and
+  restores; a move up is `alias_direct_move` and points at `/approve`.
 - `POST /api/v1/deployments` promotes under a hallmark: `hallmark_id`, or the
   newest valid one for the version, route and strategy.
 - `POST /api/v1/deployments/rollback` is the model route's rollback.
@@ -393,7 +423,17 @@ the policy in force:
 
 - a version that passes gets its hallmark, and its route is written;
 - a version that needs a human is left pending for an approver;
-- a version that fails is reported, for an operator to retrain or force.
+- a version that fails is reported, for an operator to retrain or force;
+- a version with no artifact record is reported as `no_record`:
+  `assay artifacts backfill` adds the records first.
+
+What is serving is the active deployment's traffic and shadow, or, with
+nothing deployed, the registry's Production version. A route is written only
+once every live version of the model is covered, and a route that is already
+written is left alone. `--dry-run` decides without storing or writing
+anything, and `--model` limits it to one model. Nothing is forced and nothing
+is approved on anyone's behalf; the command exits 1 while anything is left
+unresolved.
 
 ## Bypass matrix
 

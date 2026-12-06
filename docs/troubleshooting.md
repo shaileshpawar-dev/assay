@@ -161,14 +161,16 @@ Promotion: NO -> stage Development
 That is the champion/challenger gate, working. The candidate did not beat
 production by `min_improvement`.
 
-If you genuinely need to deploy it anyway:
+If you genuinely need to deploy it anyway, force a hallmark and deploy under
+it:
 
 ```bash
-assay deploy --version 3 --force --reason "explain yourself here"
+assay hallmarks force model loan_default_classifier 3 --reason "explain yourself here"
+assay deploy --version 3 --hallmark <the hallmark id it printed>
 ```
 
-`--force` is written to the audit log and logged as
-`deployment.forced_undeployable_stage`.
+A forced hallmark records the checks it overrode, is written to the audit log,
+and is flagged wherever it is shown. `assay deploy --force` is gone.
 
 ### `invalid_stage_transition` (409)
 
@@ -184,10 +186,33 @@ or change the threshold deliberately in `configs/<env>.yaml`.
 
 ## Deployment
 
-### `deployment_failed`: "only Staging, Production, Validation versions may be deployed"
+### `deployment_refused`: "has no valid production hallmark"
 
-The version has not cleared the gate. Run `assay promote`, or `--force` with a
-reason.
+The version has no hallmark for its endpoint. Approve it
+(`POST /api/v1/models/{name}/versions/{v}/approve`, which asks for one), or
+force one from the CLI with a reason (above). A version that holds only a
+staging hallmark can be deployed with the `shadow` strategy, never live.
+
+### `no_valid_hallmark` (409) on a prediction
+
+Nothing valid covers the version that would answer: its hallmark was revoked,
+expired, or no longer matches the artifact record, or it never had one. The
+message names the hallmark and the reason. `assay routes show <endpoint>`
+shows what the route points at.
+
+After upgrading from a version before hallmarks existed, every endpoint
+refuses until it is adopted:
+
+```bash
+assay release adopt --dry-run   # what would be issued, pending or refused
+assay release adopt
+```
+
+### `artifact_file_mismatch` (409)
+
+The model file no longer hashes to the SHA-256 in its artifact record, so it is
+not loaded. Something replaced the file after it was recorded. Restore the
+original, or retrain.
 
 ### Canary rolled back
 

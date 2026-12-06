@@ -43,6 +43,9 @@ class TrafficSplit(BaseModel):
 class DeploymentRequest(BaseModel):
     model_name: str | None = None
     model_version: int
+    # The hallmark rolled out; by default the newest valid one for the version
+    # and route that the strategy accepts (docs/hallmarks.md).
+    hallmark_id: str | None = Field(default=None, pattern=r"^hm_[0-9a-f]{32}$")
     strategy: DeploymentStrategy | None = None
     endpoint_name: str | None = None
     canary_steps: list[int] | None = None

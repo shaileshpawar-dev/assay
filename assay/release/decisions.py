@@ -56,6 +56,7 @@ from assay.release.hallmarks import (
     get_hallmark_store,
     new_hallmark_id,
 )
+from assay.release.routes import RouteStore, get_route_store
 
 if TYPE_CHECKING:
     from assay.llmops.prompts.spec import PromptSpec
@@ -94,14 +95,20 @@ class HallmarkRequest(BaseModel):
 
 @dataclass(frozen=True)
 class Facts:
-    """What a training run knows that the registry does not keep.
+    """What the caller knows that the registry does not keep.
 
     ``None`` means "read what the version recorded". A decision made later --
     an approval, a re-decision -- reads them from the checks it recorded.
+
+    ``comparison`` is a holdout comparison the caller already ran (training,
+    ``/approve``, retraining). It is used only if it compared this candidate
+    with the incumbent the decision would compare it with, under the policy
+    the decision resolves; otherwise the comparison is run again.
     """
 
     validation_passed: bool | None = None
     drift_score: float | None = None
+    comparison: ModelComparison | None = None
 
 
 @dataclass(frozen=True)
@@ -171,12 +178,14 @@ class DecisionService:
         settings: Settings | None = None,
         registry: ModelRegistry | None = None,
         audit_log: AuditLog | None = None,
+        routes: RouteStore | None = None,
     ) -> None:
         self._store = store
         self._repository = repository
         self._settings = settings
         self._registry = registry
         self._audit = audit_log
+        self._routes = routes
 
     @property
     def store(self) -> HallmarkStore:
@@ -201,6 +210,10 @@ class DecisionService:
     @property
     def audit_log(self) -> AuditLog:
         return self._audit or get_audit_log()
+
+    @property
+    def routes(self) -> RouteStore:
+        return self._routes or get_route_store()
 
     # -- deciding ------------------------------------------------------------ #
     def decide(
@@ -331,15 +344,28 @@ class DecisionService:
             )
             return checks
         if scope.stage == "production":
-            incumbent = self._incumbent(version.name)
-            comparison = compare_on_shared_holdout(
-                version, incumbent, self.settings, policy=active
-            )
+            incumbent = self.incumbent(version.name, scope.route)
+            comparison = facts.comparison
+            if not _compares(comparison, version, incumbent, active):
+                comparison = compare_on_shared_holdout(
+                    version, incumbent, self.settings, policy=active
+                )
+            assert comparison is not None
             checks.append(self._comparison_check(comparison, version, incumbent))
         return checks
 
-    def _incumbent(self, model_name: str) -> ModelVersion | None:
-        """The version the candidate must beat: what serves the model now."""
+    def incumbent(self, model_name: str, route: str) -> ModelVersion | None:
+        """The version a candidate must beat: what the route serves now, else
+        the registry's Production version (nothing deployed yet)."""
+        current = self.routes.find(route)
+        if current is not None and current.current:
+            record = self.store.find(current.current)
+            if (
+                record is not None
+                and record.artifact.kind == ArtifactKind.MODEL.value
+                and record.artifact.name == model_name
+            ):
+                return self.registry.get(model_name, record.artifact.version)
         return self.registry.get_production(model_name)
 
     def _comparison_check(
@@ -492,6 +518,7 @@ class DecisionService:
         approver: str,
         identified: bool,
         comment: str | None = None,
+        facts: Facts | None = None,
     ) -> Hallmark:
         """A person's approval of a pending hallmark, after re-running its checks."""
         pending = self.store.get(hallmark_id)
@@ -509,11 +536,16 @@ class DecisionService:
                 "nobody can be told apart from the author",
                 hallmark=hallmark_id,
             )
+        recorded = facts_of(pending)
         decision = self.decide(
             request_of(pending),
             requested_by=pending.requested_by or "unknown",
             hallmark_id=pending.id,
-            facts=facts_of(pending),
+            facts=Facts(
+                validation_passed=recorded.validation_passed,
+                drift_score=recorded.drift_score,
+                comparison=facts.comparison if facts is not None else None,
+            ),
         )
         if decision.author is not None and decision.author == approver:
             self._denied(pending, approver, "approver_is_author")
@@ -583,6 +615,27 @@ class DecisionService:
             detail={**record.summary(), "code": code},
             hallmark_id=record.id,
         )
+
+
+def _compares(
+    comparison: ModelComparison | None,
+    candidate: ModelVersion,
+    incumbent: ModelVersion | None,
+    active: ActivePolicy,
+) -> bool:
+    """Whether ``comparison`` is the one this decision would run."""
+    if comparison is None or comparison.policy is None:
+        return False
+    against = (
+        incumbent.version
+        if incumbent is not None and incumbent.version != candidate.version
+        else None
+    )
+    return (
+        comparison.candidate_version == candidate.version
+        and comparison.baseline_version == against
+        and comparison.policy.digest == active.reference.digest
+    )
 
 
 def _route_check(expected: str, route: str, what: str) -> Check:

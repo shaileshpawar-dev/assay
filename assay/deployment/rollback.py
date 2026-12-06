@@ -15,10 +15,15 @@ endpoint degrades.
 Choosing the target: an explicit ``to_version`` wins; otherwise the deployment's
 recorded ``previous_version``; otherwise the registry's most recently archived
 ex-production version. If none of those exist there is nothing safe to roll back
-to and we raise rather than guess.
+to and we raise rather than guess. The deployment manager passes its own
+``resolver``, which chooses among hallmarks instead: the route's previous
+hallmark, else the newest valid production hallmark in its history
+(docs/hallmarks.md, Routes).
 """
 
 from __future__ import annotations
+
+from collections.abc import Callable
 
 from assay.core.audit import audit
 from assay.core.config import Settings, get_settings
@@ -43,14 +48,18 @@ class RollbackManager:
         store: DeploymentStore | None = None,
         registry: ModelRegistry | None = None,
         settings: Settings | None = None,
+        resolver: Callable[[Deployment, int | None], int] | None = None,
     ) -> None:
         self.provider = provider
         self.store = store or get_deployment_store()
         self.registry = registry or get_registry()
         self.settings = settings or get_settings()
+        self._resolver = resolver
 
     def resolve_target(self, deployment: Deployment, to_version: int | None = None) -> int:
         """Pick the version to roll back to, or explain why none exists."""
+        if self._resolver is not None:
+            return self._resolver(deployment, to_version)
         if to_version is not None:
             # Validate it exists before touching traffic.
             self.registry.get(deployment.model_name, to_version)
@@ -102,7 +111,12 @@ class RollbackManager:
 
         split = TrafficSplit.all_to(target)
         try:
-            self.provider.apply(endpoint, deployment.model_name, split)
+            self.provider.apply(
+                endpoint,
+                deployment.model_name,
+                split,
+                metadata={"actor": actor, "reason": f"rollback: {reason}"},
+            )
         except Exception as exc:
             self.store.update(
                 deployment.id,

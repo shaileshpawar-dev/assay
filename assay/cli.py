@@ -230,6 +230,16 @@ def cmd_deploy(args: argparse.Namespace) -> int:
     from assay.schemas.common import DeploymentStrategy
     from assay.schemas.deployment import DeploymentRequest
 
+    if args.force:
+        print(
+            "deploy --force is gone: a deployment always runs under a hallmark. To ship a "
+            "version the gate refuses, issue a forced hallmark -- signed, audited and "
+            "flagged wherever it is shown -- and deploy under it:\n"
+            "  assay hallmarks force model <name> <version> --reason '...'\n"
+            "  assay deploy --version <version> --hallmark <hallmark id>",
+            file=sys.stderr,
+        )
+        return 2
     settings = get_settings()
     registry = get_registry()
     name = settings.tracking.registered_model_name
@@ -245,13 +255,14 @@ def cmd_deploy(args: argparse.Namespace) -> int:
     result = manager.deploy(
         DeploymentRequest(
             model_version=version,
+            hallmark_id=args.hallmark,
             strategy=DeploymentStrategy(args.strategy) if args.strategy else None,
             reason=args.reason,
         ),
-        force=args.force,
         actor="cli",
     )
     _rule(f"deployment: {result.strategy.value}")
+    print(f"  hallmark     : {result.deployment.metadata.get('hallmark_id')}")
     print(f"  succeeded    : {result.succeeded}")
     print(f"  message      : {result.message}")
     print(f"  state        : {result.deployment.state.value}")
@@ -281,6 +292,91 @@ def cmd_rollback(args: argparse.Namespace) -> int:
     print(f"  reason       : {result.reason}")
     print(f"  message      : {result.message}")
     return 0 if result.succeeded else 2
+
+
+def cmd_routes_list(args: argparse.Namespace) -> int:
+    from assay.release.routes import get_route_store
+
+    routes = get_route_store().all()
+    if args.json:
+        _out([r.model_dump(mode="json") for r in routes], as_json=True)
+        return 0
+    if not routes:
+        print("no routes yet: a route is written by the first deployment under a hallmark")
+    for route in routes:
+        traffic = ", ".join(f"{h}={w:g}" for h, w in route.traffic.items()) or "-"
+        print(
+            f"{route.name}  ({route.kind}, revision {route.revision})  current "
+            f"{route.current or '-'}  traffic {traffic}"
+            + (f"  shadow {', '.join(route.shadow)}" if route.shadow else "")
+        )
+    return 0
+
+
+def cmd_routes_show(args: argparse.Namespace) -> int:
+    from assay.release.hallmarks import get_hallmark_store
+    from assay.release.routes import get_route_store
+
+    store = get_route_store()
+    route = store.get(args.route)
+    history = store.history(args.route, args.history)
+    if args.json:
+        _out(
+            {
+                "route": route.model_dump(mode="json"),
+                "history": [c.model_dump(mode="json") for c in history],
+            },
+            as_json=True,
+        )
+        return 0
+    hallmarks = get_hallmark_store()
+    _rule(f"route {route.name} ({route.kind}, revision {route.revision})")
+    for label, hallmark_id in (("current", route.current), ("previous", route.previous)):
+        record = hallmarks.find(hallmark_id) if hallmark_id else None
+        print(f"  {label:<9} {_hallmark_line(record) if record else '-'}")
+    for hallmark_id, weight in route.traffic.items():
+        record = hallmarks.find(hallmark_id)
+        print(
+            f"  traffic   {weight:>5g}%  {_hallmark_line(record) if record else hallmark_id}"
+        )
+    for hallmark_id in route.shadow:
+        record = hallmarks.find(hallmark_id)
+        print(f"  shadow           {_hallmark_line(record) if record else hallmark_id}")
+    print("\n  history (newest first)")
+    for change in history:
+        traffic = ", ".join(f"{h[:11]}={w:g}" for h, w in change.traffic.items()) or "-"
+        print(
+            f"  r{change.revision:<4} {change.created_at[:19]}  {change.action:<9} "
+            f"by {change.actor or '-'}  traffic {traffic}"
+            + (f"  ({change.reason})" if change.reason else "")
+        )
+    return 0
+
+
+def cmd_release_adopt(args: argparse.Namespace) -> int:
+    from assay.release.adopt import Adopter
+
+    results = Adopter().adopt(args.model, actor="cli", dry_run=args.dry_run)
+    if args.json:
+        _out([r.as_dict() for r in results], as_json=True)
+    else:
+        if not results:
+            print("nothing is serving: there is nothing to adopt")
+        for result in results:
+            _rule(f"{result.model} -> {result.route}: {result.detail}")
+            for adoption in result.versions:
+                print(
+                    f"  v{adoption.version:<4} {adoption.stage:<10} {adoption.outcome:<11} "
+                    f"{adoption.hallmark_id or '-'}"
+                    + (f"  {adoption.detail}" if adoption.detail else "")
+                )
+    unresolved = [
+        a
+        for r in results
+        for a in r.versions
+        if a.outcome in ("refused", "no_record", "pending")
+    ]
+    return 1 if unresolved else 0
 
 
 def cmd_deployments(args: argparse.Namespace) -> int:
@@ -1055,7 +1151,13 @@ def build_parser() -> argparse.ArgumentParser:
     deploy.add_argument("--strategy", choices=["blue_green", "canary", "shadow", "direct"])
     deploy.add_argument("--reason", default="cli deployment")
     deploy.add_argument(
-        "--force", action="store_true", help="deploy despite the approval gate"
+        "--hallmark",
+        help="the hallmark to roll out (default: the newest valid one for the version)",
+    )
+    deploy.add_argument(
+        "--force",
+        action="store_true",
+        help="removed: use `assay hallmarks force`, then deploy under that hallmark",
     )
     deploy.set_defaults(func=cmd_deploy)
 
@@ -1244,6 +1346,29 @@ def build_parser() -> argparse.ArgumentParser:
     hrevoke.add_argument("hallmark_id")
     hrevoke.add_argument("--reason", required=True)
     hrevoke.set_defaults(func=cmd_hallmarks_revoke)
+
+    # routes
+    routes = sub.add_parser("routes", help="the names callers use, pointing at hallmarks")
+    routes_sub = routes.add_subparsers(dest="subcommand", required=True)
+    rlist = routes_sub.add_parser("list", help="every route and what it serves")
+    rlist.set_defaults(func=cmd_routes_list)
+    rshow = routes_sub.add_parser("show", help="one route, its hallmarks and its history")
+    rshow.add_argument("route")
+    rshow.add_argument("--history", type=int, default=20)
+    rshow.set_defaults(func=cmd_routes_show)
+
+    # release
+    release = sub.add_parser("release", help="release control")
+    release_sub = release.add_subparsers(dest="subcommand", required=True)
+    adopt = release_sub.add_parser(
+        "adopt",
+        help="decide hallmarks for versions serving from before routes existed",
+    )
+    adopt.add_argument("--model", help="one model (default: every registered model)")
+    adopt.add_argument(
+        "--dry-run", action="store_true", help="decide and report; store and write nothing"
+    )
+    adopt.set_defaults(func=cmd_release_adopt)
 
     # signing keys
     keys = sub.add_parser("keys", help="the keys hallmarks are signed with")

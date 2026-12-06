@@ -244,6 +244,17 @@ class LocalDeploymentProvider(DeploymentProvider):
             return routing
         return self._rehydrate(endpoint_name)
 
+    def choose(self, endpoint_name: str) -> tuple[str, int, str] | None:
+        """The model, version and variant that would serve the next request,
+        without loading it -- so the serving boundary can authorise the version
+        before its file is read. None when the endpoint is not routed."""
+        routing = self.routing(endpoint_name)
+        if routing is None:
+            return None
+        version = routing.choose(self._rng)
+        primary = routing.traffic.primary_version()
+        return routing.model_name, version, "primary" if version == primary else "canary"
+
     def resolve(
         self, endpoint_name: str, pinned_version: int | None = None
     ) -> tuple[LoadedModel, str]:

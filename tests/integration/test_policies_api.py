@@ -24,11 +24,14 @@ def _register(client, text=STRICT, name="default", **extra):
 @pytest.fixture
 def candidate(api_client, tmp_path):
     """A version whose recorded metrics clear the test profile's bar."""
+    from assay.registry.artifacts import record_model_version
     from assay.registry.factory import get_registry
 
     path = tmp_path / "model.joblib"
     joblib.dump(LogisticRegression(), path)
-    return get_registry().register("gated", path.as_uri(), metrics=GOOD, algorithm="lr")
+    version = get_registry().register("gated", path.as_uri(), metrics=GOOD, algorithm="lr")
+    record_model_version(version, path)
+    return version
 
 
 def test_with_nothing_registered_the_profile_is_in_force(api_client, settings):
@@ -154,7 +157,7 @@ def test_a_registered_policy_sets_the_bar_and_the_refusal_names_it(api_client, c
     )
 
     assert response.status_code == 409
-    assert "automated gate checks fail: f1" in response.json()["error"]["message"]
+    assert "failed checks: f1" in response.json()["error"]["message"]
     [decision] = api_client.get("/api/v1/models/gated/decisions").json()["decisions"]
     assert decision["policy"] == {
         "name": "default",

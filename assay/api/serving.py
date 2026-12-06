@@ -4,11 +4,14 @@ One place where a prediction is actually produced, shared by the real-time
 endpoint, the batch endpoint and the traffic simulator. It:
 
 1. asks the model's own endpoint which version should serve this request,
-2. scores it through the fitted pipeline, shaped by that version's recorded
+2. has the release guard confirm that a valid hallmark covers that version on
+   the model's route -- before the version's file is loaded
+   (docs/hallmarks.md, Enforcement at the serving boundary),
+3. scores it through the fitted pipeline, shaped by that version's recorded
    data contract (not a global feature list),
-3. applies the *model's own* decision threshold unless one is passed explicitly,
-4. mirrors the request to the shadow version if one is attached,
-5. records the prediction to the inference log and to Prometheus.
+4. applies the *model's own* decision threshold unless one is passed explicitly,
+5. mirrors the request to the shadow version if one is attached and covered,
+6. records the prediction to the inference log and to Prometheus.
 
 Shadow scoring is wrapped so that a failing shadow model can never affect the
 response the caller receives.
@@ -17,6 +20,7 @@ response the caller receives.
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -38,6 +42,7 @@ from assay.monitoring.metrics import record_error, record_prediction
 from assay.registry.base import ModelRegistry
 from assay.registry.context import default_model_name, endpoint_for, is_reference_model
 from assay.registry.factory import get_registry
+from assay.release.guard import Grant, ReleaseGuard, get_release_guard
 from assay.schemas.common import ModelStage
 from assay.schemas.prediction import (
     BatchPredictionResponse,
@@ -45,6 +50,23 @@ from assay.schemas.prediction import (
 )
 
 logger = get_logger(__name__)
+
+
+@dataclass(frozen=True)
+class Resolution:
+    """The version that answers one request, and the hallmark that lets it."""
+
+    model: LoadedModel
+    variant: str
+    hallmark_id: str
+    # The registry stage of that hallmark. The registry's own stage follows it,
+    # but a model loaded before a deployment moved its stage still carries the
+    # old one, so answers report this instead.
+    stage: str
+
+
+def _stage(grant: Grant) -> str:
+    return ModelStage(grant.stage.capitalize()).value
 
 
 class PredictionService:
@@ -56,11 +78,13 @@ class PredictionService:
         registry: ModelRegistry | None = None,
         inference_log: InferenceLog | None = None,
         settings: Settings | None = None,
+        guard: ReleaseGuard | None = None,
     ) -> None:
         self.settings = settings or get_settings()
         self._provider = provider
         self._registry = registry
         self._log = inference_log
+        self._guard = guard
 
     @property
     def provider(self) -> LocalDeploymentProvider:
@@ -80,66 +104,85 @@ class PredictionService:
             self._log = get_inference_log()
         return self._log
 
-    # -- model resolution ---------------------------------------------------- #
-    def resolve_model(
-        self, version: int | None = None, model_name: str | None = None
-    ) -> tuple[LoadedModel, str]:
-        """Pick the serving version of one model, falling back to the registry
-        when that model has no deployment.
+    @property
+    def guard(self) -> ReleaseGuard:
+        return self._guard or get_release_guard()
 
-        The fallback matters for a fresh install: a registered Production model
-        should be servable before anyone has run an explicit deployment. It is
-        logged, so it is never a silent surprise.
+    # -- model resolution ---------------------------------------------------- #
+    def resolve(self, version: int | None = None, model_name: str | None = None) -> Resolution:
+        """The version that answers this request, under the hallmark that covers it.
+
+        - **Pinned** (``model_version``): only a version with a valid production
+          hallmark for the model's route (B08).
+        - **Routed**: the version the endpoint's traffic picks, which must be
+          covered by a valid hallmark in the route's traffic.
+        - **Registry fallback**: with nothing deployed, the registry's Production
+          version, but only under a valid production hallmark (B14). It is
+          logged, so it is never a silent surprise.
+
+        Each is authorised before its file is loaded; anything uncovered is
+        refused with ``no_valid_hallmark``.
         """
         model_name = model_name or default_model_name(self.settings)
         endpoint = endpoint_for(model_name, self.settings)
         if version is not None:
-            self._check_pinnable(model_name, version)
-        try:
-            return self.provider.resolve(endpoint, version)
-        except ModelNotLoadedError:
-            if version is not None:
-                return self.provider.cache.get(model_name, version), "pinned"
-            serving = self.registry.get_serving(model_name)
-            if serving is None:
-                raise ModelNotLoadedError(
-                    "no model is available to serve: nothing is deployed and the "
-                    f"registry has no {ModelStage.PRODUCTION.value} version of "
-                    f"{model_name!r}. Approve a version into Production (a Staging "
-                    "version is approved for shadow evaluation only) and deploy it.",
-                    model=model_name,
-                    endpoint=endpoint,
-                ) from None
-            logger.info(
-                "serving.registry_fallback",
-                extra={
-                    "model": model_name,
-                    "version": serving.version,
-                    "stage": serving.stage.value,
-                    "reason": "no active deployment for this endpoint",
-                },
+            grant = self.guard.authorize(
+                endpoint, kind="model", name=model_name, version=version, role="pin"
             )
-            return self.provider.cache.get(model_name, serving.version), "primary"
-
-    def _check_pinnable(self, model_name: str, version: int) -> None:
-        """A pinned request may name only a version the gate approved.
-
-        Otherwise ``model_version`` would let any caller be answered by a
-        version that failed its checks, or was never judged at all.
-        """
-        from assay.core.exceptions import VersionNotServableError
-        from assay.registry.base import PINNABLE_STAGES
-
-        record = self.registry.get(model_name, version)
-        if record.stage not in PINNABLE_STAGES:
-            raise VersionNotServableError(
-                f"{model_name} v{version} is in {record.stage.value}; a request may be pinned "
-                "only to a version the approval gate cleared "
-                f"({', '.join(s.value for s in PINNABLE_STAGES)})",
+            return Resolution(
+                self.provider.cache.get(model_name, version),
+                "pinned",
+                grant.hallmark_id,
+                _stage(grant),
+            )
+        choice = self.provider.choose(endpoint)
+        if choice is not None:
+            routed, chosen, variant = choice
+            grant = self.guard.authorize(
+                endpoint, kind="model", name=routed, version=chosen, role="traffic"
+            )
+            return Resolution(
+                self.provider.cache.get(routed, chosen),
+                variant,
+                grant.hallmark_id,
+                _stage(grant),
+            )
+        serving = self.registry.get_serving(model_name)
+        if serving is None:
+            raise ModelNotLoadedError(
+                "no model is available to serve: nothing is deployed and the "
+                f"registry has no {ModelStage.PRODUCTION.value} version of "
+                f"{model_name!r}. Approve a version into Production (a Staging "
+                "version is approved for shadow evaluation only) and deploy it.",
                 model=model_name,
-                version=version,
-                stage=record.stage.value,
+                endpoint=endpoint,
             )
+        grant = self.guard.authorize(
+            endpoint, kind="model", name=model_name, version=serving.version, role="fallback"
+        )
+        logger.info(
+            "serving.registry_fallback",
+            extra={
+                "model": model_name,
+                "version": serving.version,
+                "stage": serving.stage.value,
+                "hallmark_id": grant.hallmark_id,
+                "reason": "no active deployment for this endpoint",
+            },
+        )
+        return Resolution(
+            self.provider.cache.get(model_name, serving.version),
+            "primary",
+            grant.hallmark_id,
+            _stage(grant),
+        )
+
+    def resolve_model(
+        self, version: int | None = None, model_name: str | None = None
+    ) -> tuple[LoadedModel, str]:
+        """The serving model and its variant label (see :meth:`resolve`)."""
+        resolution = self.resolve(version, model_name)
+        return resolution.model, resolution.variant
 
     # -- prediction ---------------------------------------------------------- #
     def predict_one(
@@ -153,7 +196,8 @@ class PredictionService:
         check_contract: bool = False,
     ) -> PredictionResponse:
         started = time.perf_counter()
-        model, variant = self.resolve_model(version, model_name)
+        resolution = self.resolve(version, model_name)
+        model, variant = resolution.model, resolution.variant
         # Checked against the version that will actually score the request --
         # under a canary two versions share an endpoint and may not share a
         # feature set.
@@ -229,11 +273,12 @@ class PredictionService:
             threshold=round(effective_threshold, 6) if probability is not None else None,
             model_name=model.model_name,
             model_version=model.version,
-            model_stage=model.stage,
+            model_stage=resolution.stage,
             variant=variant,
             inference_latency_ms=round(latency_ms, 3),
             explanation=self._explain(model, frame) if explain else None,
             warnings=warnings,
+            hallmark_id=resolution.hallmark_id,
         )
 
     def predict_batch(
@@ -246,7 +291,8 @@ class PredictionService:
         check_contract: bool = False,
     ) -> BatchPredictionResponse:
         started = time.perf_counter()
-        model, variant = self.resolve_model(version, model_name)
+        resolution = self.resolve(version, model_name)
+        model, variant = resolution.model, resolution.variant
         if check_contract:
             instances = check_batch_against_contract(model, instances)
         effective_threshold = float(threshold) if threshold is not None else model.threshold
@@ -314,6 +360,7 @@ class PredictionService:
             ),
             threshold=round(effective_threshold, 6) if probabilities is not None else None,
             inference_latency_ms=round(latency_ms, 3),
+            hallmark_id=resolution.hallmark_id,
         )
 
     # -- helpers ------------------------------------------------------------- #
@@ -328,8 +375,19 @@ class PredictionService:
             return None
 
     def _score_shadow(self, features: dict[str, Any], request_id: str, endpoint: str) -> None:
-        """Mirror the request to the shadow model. Never raises."""
+        """Mirror the request to the shadow model, if a hallmark in the route's
+        shadow set covers it. Never raises."""
         try:
+            routing = self.provider.routing(endpoint)
+            if routing is None or routing.shadow_version is None:
+                return
+            self.guard.authorize(
+                endpoint,
+                kind="model",
+                name=routing.model_name,
+                version=routing.shadow_version,
+                role="shadow",
+            )
             shadow = self.provider.shadow_model(endpoint)
             if shadow is None:
                 return

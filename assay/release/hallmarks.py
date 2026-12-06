@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import math
+import threading
 import uuid
 from collections.abc import Iterable, Sequence
 from contextlib import contextmanager, suppress
@@ -37,7 +38,7 @@ from pydantic import (
 )
 
 from assay.core.audit import AuditLog, get_audit_log
-from assay.core.db import Database, dumps, get_database
+from assay.core.db import Database, dumps, get_database, on_commit
 from assay.core.digest import canonical_json, short
 from assay.core.exceptions import HallmarkNotFoundError, HallmarkStateError
 from assay.core.signing import Keyring, get_keyring, signing_message
@@ -76,6 +77,23 @@ _ACTIONS = {
 
 def new_hallmark_id() -> str:
     return f"hm_{uuid.uuid4().hex}"
+
+
+# A number that changes whenever this process commits a change to a hallmark
+# or a route. What serves is cached (:mod:`assay.release.guard`); a cache built
+# at another number is rebuilt, so a revocation here takes effect at once.
+_GENERATION_LOCK = threading.Lock()
+_GENERATION = 0
+
+
+def release_generation() -> int:
+    return _GENERATION
+
+
+def release_changed() -> None:
+    global _GENERATION
+    with _GENERATION_LOCK:
+        _GENERATION += 1
 
 
 class _Frozen(BaseModel):
@@ -626,6 +644,7 @@ class HallmarkStore:
                 state_after={"status": HallmarkStatus.VALID.value},
                 hallmark_id=draft.id,
             )
+            on_commit(release_changed)
         return record
 
     def move(
@@ -684,6 +703,7 @@ class HallmarkStore:
                 state_after={"status": to.value},
                 hallmark_id=hallmark_id,
             )
+            on_commit(release_changed)
         return record
 
     @staticmethod
@@ -885,6 +905,23 @@ def verify_hallmark(
         problems=tuple(problems),
         dependencies=tuple(dependency_checks or ()),
     )
+
+
+def unservable(record: Hallmark, keyring: Keyring, now: str | None = None) -> str | None:
+    """Why a hallmark may not cover traffic now, or None when it may.
+
+    What serving checks: the status, the signature, the record's agreement
+    with its signed body, and the expiry. Whether what it was decided on still
+    holds is the staleness engine's to check (docs/hallmarks.md, Staleness).
+    """
+    if record.status is not HallmarkStatus.VALID:
+        return f"it is {record.status.value}"
+    signature_valid, consistent, problems = check_record(record, keyring)
+    if not (signature_valid and consistent):
+        return problems[0] if problems else "its record does not verify"
+    if record.expires_at is not None and record.expires_at <= (now or utcnow_iso()):
+        return f"it expired at {record.expires_at}"
+    return None
 
 
 def statuses(values: Iterable[str | HallmarkStatus]) -> tuple[HallmarkStatus, ...]:

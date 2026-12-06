@@ -132,6 +132,17 @@ class ArtifactConflictError(ArtifactError):
     http_status = 409
 
 
+class ModelFileMismatchError(ArtifactConflictError):
+    """A model file does not hash to the SHA-256 in its artifact record (B15).
+
+    It is refused before it is deserialised: a file swapped behind a hallmark
+    never runs.
+    """
+
+    code = "artifact_file_mismatch"
+    http_status = 409
+
+
 class PromptSpecError(ArtifactError):
     """A prompt version is malformed: its template, schemas or parameters."""
 
@@ -219,6 +230,18 @@ class HallmarkStaleError(HallmarkError):
     http_status = 409
 
 
+class RouteNotFoundError(HallmarkError):
+    code = "route_not_found"
+    http_status = 404
+
+
+class RouteConflictError(HallmarkError):
+    """The route changed after it was read; read it again and retry."""
+
+    code = "route_conflict"
+    http_status = 409
+
+
 class AliasDirectMoveError(HallmarkError):
     """Stages and routes move only through promote and rollback."""
 
@@ -288,13 +311,6 @@ class InvalidPredictionInputError(PredictionError):
 
     code = "invalid_prediction_input"
     http_status = 422
-
-
-class VersionNotServableError(PredictionError):
-    """A request pinned a version the approval gate never cleared."""
-
-    code = "version_not_servable"
-    http_status = 409
 
 
 class PredictionNotFoundError(PredictionError):

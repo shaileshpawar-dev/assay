@@ -81,8 +81,10 @@ flowchart LR
    Approve/Reject re-run the gate and record the actor and comment. Approval
    cannot push a failing version through, and there is no `force` in the API.
 7. **Deploy** onto the model's **own endpoint** (blue/green, canary, direct,
-   shadow) as a job. Only a **Production** version takes live traffic; a
-   Staging version can only be shadowed.
+   shadow) as a job, under the **hallmark** that approval issued: a signed
+   release decision bound to the digest of that exact model file. Only a
+   production hallmark takes live traffic; a staging hallmark can only be
+   shadowed.
 8. **Predict** through `POST /api/v1/models/{name}/predict`. The request is
    checked against the signature of the version that actually serves it.
    Unknown or missing fields are refused; unseen categories are scored and
@@ -157,10 +159,14 @@ pass (drift → retrain, with no retraining loop).
 
 - **No version serves without the gate.** Deployment is refused (409, before
   any job is queued) for a version that is not in Staging or Production.
-- **Only Production takes live traffic.** Staging clears the thresholds but is
-  never compared with the live model, so a Staging version may only be
+- **Only a production hallmark takes live traffic.** A staging hallmark clears
+  the thresholds but is never compared with the live model, so it may only be
   shadowed. Without this rule, deploying a Staging version would walk it into
   Production without a comparison.
+- **Nothing serves without a valid hallmark.** Every answer -- routed, pinned
+  or the registry fallback -- is checked against one before its model file is
+  loaded, and that file must still hash to its record. Revoking a hallmark
+  stops its route at once. See [hallmarks.md](docs/hallmarks.md).
 - **Production means "beat the live version".** Approval into Production
   re-runs the thresholds and requires a margin over the live version on shared
   held-out rows.
@@ -168,10 +174,11 @@ pass (drift → retrain, with no retraining loop).
   production profile), passing every check yields `pending_manual`; only a
   recorded Approve promotes. Retraining never deploys past that.
 - **No override through the API.** The deployment request has no `force`
-  field. (The CLI keeps a `--force` for operators; it is written to the audit
-  log.)
+  field. An operator can still override the gate from the CLI, but only as a
+  forced hallmark (`assay hallmarks force`): signed, audited, and flagged
+  wherever it is shown.
 - **Pins are bounded.** A prediction pinned to `model_version` must name a
-  Staging or Production version.
+  version with a valid production hallmark.
 - **An endpoint belongs to one model.** Deploying another model onto it is
   refused, and canary/shadow are refused when two versions take different
   inputs.

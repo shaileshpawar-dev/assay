@@ -56,6 +56,7 @@ from assay.policy.active import active_policy
 from assay.registry.base import ModelRegistry
 from assay.registry.context import data_config_for, default_model_name, signature_of
 from assay.registry.factory import get_registry
+from assay.release.hallmarks import Hallmark, HallmarkStatus
 from assay.retraining.trigger import (
     RetrainingEventStore,
     TriggerDecision,
@@ -369,7 +370,29 @@ class RetrainingPipeline:
                 category="worse_than_production",
             )
 
-        if approval.decision == ApprovalDecision.PENDING_MANUAL:
+        # ---- 6. the hallmark: retraining deploys only under one (B12) ------ #
+        hallmark, refusal = self._request_hallmark(
+            model_name, candidate_version, run, comparison
+        )
+        if hallmark is None:
+            return self._reject(
+                event_id,
+                model_name,
+                candidate_version,
+                baseline_version,
+                trigger,
+                reason,
+                refusal or "no hallmark was issued",
+                comparison,
+                approval,
+                detail,
+                category="hallmark_refused",
+            )
+        detail["hallmark_id"] = hallmark.id
+        if (
+            approval.decision == ApprovalDecision.PENDING_MANUAL
+            or hallmark.status is HallmarkStatus.PENDING
+        ):
             return self._hold_for_approval(
                 event_id,
                 model_name,
@@ -380,9 +403,10 @@ class RetrainingPipeline:
                 comparison,
                 approval,
                 detail,
+                hallmark,
             )
 
-        # ---- 6. promote and deploy ---------------------------------------- #
+        # ---- 7. promote and deploy ---------------------------------------- #
         self._record_decision(
             model_name,
             candidate_version,
@@ -426,13 +450,11 @@ class RetrainingPipeline:
                     DeploymentRequest(
                         model_name=model_name,
                         model_version=candidate_version,
+                        hallmark_id=hallmark.id,
                         strategy=DeploymentStrategy(self.settings.deployment.strategy),
                         reason=f"automatic retraining: {reason}",
                     ),
                     actor="retraining",
-                    # The gate and the shared-holdout comparison with production
-                    # both ran above; this is the promotion they authorised.
-                    promotion_checked=True,
                 )
                 deployed = result.succeeded
                 if deployed:
@@ -656,8 +678,13 @@ class RetrainingPipeline:
         comparison: Any,
         approval: Any,
         detail: dict[str, Any],
+        hallmark: Hallmark,
     ) -> RetrainingDecision:
-        """Every automated check passed; this environment needs a human to say yes."""
+        """Every automated check passed; this environment needs a human to say yes.
+
+        The hallmark is pending: an identified approver who is not the
+        version's author approves it, and only then can it be deployed.
+        """
         if not comparison.candidate_is_better:
             return self._reject(
                 event_id,
@@ -691,7 +718,9 @@ class RetrainingPipeline:
         message = (
             f"candidate version {candidate_version} beat production on {comparison.metric} "
             f"({comparison.improvement:+.4f}) and passed every automated check; it is held "
-            f"for approval: POST /api/v1/models/{model_name}/versions/{candidate_version}/approve"
+            f"for approval: hallmark {hallmark.id} is pending (POST "
+            f"/api/v1/hallmarks/{hallmark.id}/approve, or POST "
+            f"/api/v1/models/{model_name}/versions/{candidate_version}/approve)"
         )
         get_alert_manager().raise_alert(
             Severity.INFO,
@@ -717,6 +746,30 @@ class RetrainingPipeline:
             production_version=baseline_version,
             message=message,
         )
+
+    def _request_hallmark(
+        self, model_name: str, candidate_version: int, run: Any, comparison: Any
+    ) -> tuple[Hallmark | None, str | None]:
+        """The production hallmark for the candidate: valid, pending for a person,
+        or refused (stored with its failed checks, and the reason returned)."""
+        from assay.release.decisions import DecisionService, Facts, HallmarkRequest
+
+        service = DecisionService(settings=self.settings, registry=self.registry)
+        try:
+            hallmark = service.request(
+                HallmarkRequest(
+                    kind="model",
+                    name=model_name,
+                    version=candidate_version,
+                    stage="production",
+                    reason="automatic retraining",
+                ),
+                actor="retraining",
+                facts=Facts(validation_passed=run.validation_passed, comparison=comparison),
+            )
+        except AssayError as exc:
+            return None, exc.message
+        return hallmark, None
 
     def _reject(
         self,

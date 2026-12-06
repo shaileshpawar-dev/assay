@@ -16,6 +16,7 @@ from assay.core.audit_chain import AUDIT_CHAIN_SQL
 from assay.core.db import PORTABLE_SCHEMA_STATEMENTS, POST_MIGRATION_STATEMENTS
 from assay.registry.artifacts import REPOSITORY_SQL
 from assay.release.hallmarks import _FILTERS, HALLMARK_SQL, list_sql
+from assay.release.routes import ROUTE_SQL
 
 # What SQLite accepts and Postgres does not (or reads differently).
 SQLITE_ONLY = {
@@ -38,6 +39,7 @@ STATEMENTS = [
     *REPOSITORY_SQL,
     *AUDIT_CHAIN_SQL,
     *HALLMARK_SQL,
+    *ROUTE_SQL,
     # The hallmark listing with every filter, and with none.
     list_sql(**dict.fromkeys(_FILTERS, "x"))[0],
     list_sql()[0],
@@ -73,6 +75,17 @@ def test_every_hallmark_statement_is_checked():
         if name.endswith("_SQL") and isinstance(value, str)
     }
     assert constants == set(HALLMARK_SQL)
+
+
+def test_every_route_statement_is_checked():
+    import assay.release.routes as routes
+
+    constants = {
+        value
+        for name, value in vars(routes).items()
+        if name.endswith("_SQL") and isinstance(value, str)
+    }
+    assert constants == set(ROUTE_SQL)
 
 
 @pytest.mark.parametrize(

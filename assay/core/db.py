@@ -457,6 +457,42 @@ PORTABLE_SCHEMA_STATEMENTS: tuple[str, ...] = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS ix_hallmark_dependencies_name ON hallmark_dependencies (kind, name)",
+    # ---------------- routes (v5, docs/hallmarks.md) ----------------------- #
+    # The names callers use. A route points at hallmarks, never at artifacts:
+    # ``traffic`` maps hallmark ids to weights summing to 100, ``shadow`` lists
+    # the hallmarks scored on mirrored requests, and ``revision`` goes up on
+    # every change.
+    """
+    CREATE TABLE IF NOT EXISTS routes (
+        name TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        current_hallmark TEXT,
+        previous_hallmark TEXT,
+        traffic TEXT NOT NULL DEFAULT '{}',
+        shadow TEXT NOT NULL DEFAULT '[]',
+        revision INTEGER NOT NULL,
+        updated_by TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    # Every revision of every route, exactly as it was written.
+    """
+    CREATE TABLE IF NOT EXISTS route_history (
+        route TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        action TEXT NOT NULL,
+        hallmark_id TEXT,
+        current_hallmark TEXT,
+        previous_hallmark TEXT,
+        traffic TEXT NOT NULL,
+        shadow TEXT NOT NULL,
+        actor TEXT,
+        reason TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (route, revision)
+    )
+    """,
 )
 
 
