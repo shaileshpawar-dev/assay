@@ -40,6 +40,8 @@ dependencies = [
     "httpx>=0.27",
     "requests>=2.32",
     "psutil>=5.9",
+    # Hallmark signatures (Ed25519); see docs/hallmarks.md.
+    "cryptography>=42",
 ]
 
 [project.optional-dependencies]

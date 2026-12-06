@@ -170,6 +170,84 @@ class ApprovalRejectedError(AssayError):
 
 
 # --------------------------------------------------------------------------- #
+# Hallmarks and routes (Phase 2, docs/hallmarks.md)
+# --------------------------------------------------------------------------- #
+class HallmarkError(AssayError):
+    """A hallmark or route operation cannot proceed as asked."""
+
+    code = "hallmark_error"
+    http_status = 409
+
+
+class HallmarkNotFoundError(HallmarkError):
+    code = "hallmark_not_found"
+    http_status = 404
+
+
+class HallmarkStateError(HallmarkError):
+    """The hallmark's status does not allow this move (only pending and valid move)."""
+
+    code = "hallmark_state"
+    http_status = 409
+
+
+class HallmarkRefusedError(HallmarkError):
+    """The checks did not pass; the details name every failed check."""
+
+    code = "hallmark_refused"
+    http_status = 409
+
+
+class EvidenceMissingError(HallmarkError):
+    """The policy requires evidence the request did not name."""
+
+    code = "evidence_missing"
+    http_status = 422
+
+
+class NoValidHallmarkError(HallmarkError):
+    """Nothing valid covers this request: no hallmark, no traffic (I1)."""
+
+    code = "no_valid_hallmark"
+    http_status = 409
+
+
+class HallmarkStaleError(HallmarkError):
+    """Something the hallmark names changed since it was issued, and the policy refuses."""
+
+    code = "hallmark_stale"
+    http_status = 409
+
+
+class AliasDirectMoveError(HallmarkError):
+    """Stages and routes move only through promote and rollback."""
+
+    code = "alias_direct_move"
+    http_status = 409
+
+
+class ApproverIsAuthorError(HallmarkError):
+    """Separation of duties (I5): the approver may not be the artifact's author."""
+
+    code = "approver_is_author"
+    http_status = 403
+
+
+class ApproverUnidentifiedError(HallmarkError):
+    """Separation of duties (I5) needs identities; with authentication off there are none."""
+
+    code = "approver_unidentified"
+    http_status = 403
+
+
+class SigningError(AssayError):
+    """The hallmark signing key is missing, unreadable or not an Ed25519 key."""
+
+    code = "signing_key_error"
+    http_status = 500
+
+
+# --------------------------------------------------------------------------- #
 # Deployment / serving
 # --------------------------------------------------------------------------- #
 class DeploymentError(AssayError):

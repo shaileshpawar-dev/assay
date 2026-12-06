@@ -39,7 +39,7 @@ from assay.core.audit_chain import (
     verify_events,
 )
 from assay.core.config import get_settings
-from assay.core.db import Database, dumps, get_database, loads
+from assay.core.db import Database, dumps, get_database, loads, on_commit
 from assay.core.logging import get_context, get_logger
 from assay.core.utils import utcnow_iso
 
@@ -80,8 +80,8 @@ class AuditLog:
         ``conn`` must be the connection of an open :meth:`Database.transaction`:
         the write lock is what keeps two writers from taking the same place in
         the chain. Raises if the event cannot be written, so the caller's
-        change rolls back with it. The event is logged only once committed:
-        call :meth:`emit` with the returned event after the transaction.
+        change rolls back with it. The event is logged once the outermost
+        transaction commits, and never if it rolls back.
         """
         if not conn.in_transaction:
             raise RuntimeError("AuditLog.append needs an open transaction")
@@ -103,6 +103,9 @@ class AuditLog:
         event["seq"], event["prev_hash"] = next_link(conn)
         event["hash"] = event_hash(event)
         conn.execute(INSERT_EVENT_SQL, tuple(event[column] for column in INSERT_COLUMNS))
+        # Logged once committed: a line for an event that rolled back would put
+        # a head in the log store that the chain never had.
+        on_commit(lambda: self.emit(event))
         return event
 
     def record(
@@ -149,17 +152,17 @@ class AuditLog:
                 "audit.persist_failed",
                 extra={"action": action, "error": str(exc)},
             )
-        self.emit(
-            event
-            or {
-                "action": action,
-                "resource_type": resource_type,
-                "resource_id": resource_id,
-                "outcome": outcome,
-                "actor": actor or get_context().get("actor") or "system",
-                "detail": dumps(detail or {}),
-            }
-        )
+            # Not in the chain, but still in the log store.
+            self.emit(
+                {
+                    "action": action,
+                    "resource_type": resource_type,
+                    "resource_id": resource_id,
+                    "outcome": outcome,
+                    "actor": actor or get_context().get("actor") or "system",
+                    "detail": dumps(detail or {}),
+                }
+            )
         return event
 
     @staticmethod

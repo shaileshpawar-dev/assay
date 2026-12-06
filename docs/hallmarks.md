@@ -68,10 +68,16 @@ event.
   `<state_dir>/keys/hallmark-ed25519.pem`), which is generated on first use
   and readable by its owner only, where the operating system supports that.
   It is never printed, logged or returned.
-- **Public keys.** Every public key that has signed a hallmark is kept in the
-  database, so any process can verify any hallmark. `assay keys rotate`
-  starts signing with a new key and keeps the old public key for
-  verification.
+- **Public keys.** Every key that signs writes its public half to the key
+  directory's `public/` folder, so any process can verify any hallmark. A key
+  from a secret store is trusted the same way, and so is each public key in
+  `release.trusted_public_keys`. Verification never trusts a key from the
+  database: someone who can write the database must not be able to vouch for
+  a key of their own there. `assay keys show` lists the trusted public keys.
+  `assay keys rotate` starts signing with a new key, overwrites the old
+  private key and keeps its public half trusted, and records a
+  `signing_key.rotate` audit event. A key from a secret store is rotated in
+  the secret store instead.
 
 A signature proves that a hallmark's body has not changed since a holder of
 the key issued it. It is no defence against someone who holds the key -- the

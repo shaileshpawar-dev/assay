@@ -412,6 +412,25 @@ class SecurityConfig(BaseModel):
         return value
 
 
+class ReleaseConfig(BaseModel):
+    """Hallmarks and routes (Phase 2, docs/hallmarks.md)."""
+
+    # The key hallmarks are signed with: PKCS#8 PEM from a secret store
+    # (ASSAY_RELEASE__SIGNING_KEY), else this file -- relative to the state
+    # directory -- generated on first use. Never in YAML, never in git.
+    signing_key: SecretStr | None = None
+    signing_key_path: Path = Path("keys/hallmark-ed25519.pem")
+    # Public keys (base64, raw Ed25519) trusted besides those in the key
+    # directory: the old halves of keys rotated in a secret store.
+    trusted_public_keys: list[str] = Field(default_factory=list)
+    # How long a serving process trusts a hallmark check before repeating it.
+    cache_seconds: float = Field(default=2.0, ge=0, le=60)
+
+    def key_path(self, state_dir: Path) -> Path:
+        path = Path(self.signing_key_path)
+        return path if path.is_absolute() else Path(state_dir) / path
+
+
 class ServerConfig(BaseModel):
     host: str = "0.0.0.0"  # noqa: S104 - container binding, see docs/deployment.md
     port: int = 8000
@@ -491,6 +510,7 @@ class Settings(BaseSettings):
     aws: AWSConfig = Field(default_factory=AWSConfig)
     tracking: TrackingConfig = Field(default_factory=TrackingConfig)
     security: SecurityConfig = Field(default_factory=SecurityConfig)
+    release: ReleaseConfig = Field(default_factory=ReleaseConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
 
     # --- secrets: env-only, never persisted ------------------------------- #

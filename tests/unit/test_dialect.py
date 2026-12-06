@@ -15,6 +15,7 @@ import pytest
 from assay.core.audit_chain import AUDIT_CHAIN_SQL
 from assay.core.db import PORTABLE_SCHEMA_STATEMENTS, POST_MIGRATION_STATEMENTS
 from assay.registry.artifacts import REPOSITORY_SQL
+from assay.release.hallmarks import _FILTERS, HALLMARK_SQL, list_sql
 
 # What SQLite accepts and Postgres does not (or reads differently).
 SQLITE_ONLY = {
@@ -36,6 +37,10 @@ STATEMENTS = [
     *POST_MIGRATION_STATEMENTS,
     *REPOSITORY_SQL,
     *AUDIT_CHAIN_SQL,
+    *HALLMARK_SQL,
+    # The hallmark listing with every filter, and with none.
+    list_sql(**dict.fromkeys(_FILTERS, "x"))[0],
+    list_sql()[0],
 ]
 
 
@@ -57,6 +62,17 @@ def test_every_repository_statement_is_checked():
         if name.endswith("_SQL") and isinstance(value, str)
     }
     assert {getattr(artifacts, name) for name in constants} == set(REPOSITORY_SQL)
+
+
+def test_every_hallmark_statement_is_checked():
+    import assay.release.hallmarks as hallmarks
+
+    constants = {
+        value
+        for name, value in vars(hallmarks).items()
+        if name.endswith("_SQL") and isinstance(value, str)
+    }
+    assert constants == set(HALLMARK_SQL)
 
 
 @pytest.mark.parametrize(

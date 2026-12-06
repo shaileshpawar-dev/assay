@@ -810,6 +810,136 @@ def cmd_audit_verify(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# hallmarks and signing keys
+# --------------------------------------------------------------------------- #
+def _hallmark_line(record: Any) -> str:
+    from assay.core.digest import short
+
+    forced = "  FORCED" if record.forced else ""
+    return (
+        f"{record.id}  {record.status.value:<10}  {record.artifact.key}  "
+        f"{short(record.artifact.digest)}  -> {record.scope.route} ({record.scope.stage})"
+        f"{forced}"
+    )
+
+
+def cmd_hallmarks_list(args: argparse.Namespace) -> int:
+    from assay.release.hallmarks import get_hallmark_store
+
+    records = get_hallmark_store().recent(
+        limit=args.limit, route=args.route, status=args.status, kind=args.kind, name=args.name
+    )
+    if args.json:
+        _out([r.view() for r in records], as_json=True)
+        return 0
+    if not records:
+        print("no hallmarks")
+    for record in records:
+        print(_hallmark_line(record))
+    return 0
+
+
+def cmd_hallmarks_show(args: argparse.Namespace) -> int:
+    from assay.core.digest import short
+    from assay.release.hallmarks import get_hallmark_store
+
+    store = get_hallmark_store()
+    record = store.get(args.hallmark_id)
+    dependencies = store.dependencies(args.hallmark_id)
+    if args.json:
+        _out(
+            {**record.view(), "dependencies": [d.__dict__ for d in dependencies]}, as_json=True
+        )
+        return 0
+    policy = record.policy
+    print(_hallmark_line(record))
+    print(
+        f"  policy     {policy.name or '-'} v{policy.version or '-'} "
+        f"{short(policy.digest)} ({policy.source})"
+    )
+    print(f"  requested  by {record.requested_by or '-'} at {record.created_at}")
+    if record.signed:
+        print(
+            f"  decided    {record.decision} by {record.approved_by or 'the policy'} at "
+            f"{record.issued_at}; key {record.key_id}"
+        )
+    if record.reason:
+        print(f"  reason     {record.reason}")
+    if record.status_reason:
+        print(f"  status     {record.status.value}: {record.status_reason}")
+    for check in record.checks:
+        mark = "pass" if check.passed else ("FAIL" if check.blocking else "warn")
+        print(
+            f"  check      {mark}  {check.name}{'  ' + check.detail if check.detail else ''}"
+        )
+    for dep in dependencies:
+        version = f" v{dep.version}" if dep.version is not None else ""
+        print(f"  depends on {dep.kind} {dep.name}{version} ({dep.binding})")
+    return 0
+
+
+def cmd_hallmarks_verify(args: argparse.Namespace) -> int:
+    from assay.release.dependencies import verify_fully
+    from assay.release.hallmarks import get_hallmark_store
+
+    record = get_hallmark_store().get(args.hallmark_id)
+    result = verify_fully(record, deep=args.deep)
+    if args.json:
+        _out(result.as_dict(), as_json=True)
+        return 0 if result.serves else 1
+    print(_hallmark_line(record))
+    if record.signed:
+        print(
+            f"  signature  {'valid' if result.signature_valid else 'INVALID'}; record "
+            f"{'consistent' if result.record_consistent else 'INCONSISTENT'}"
+        )
+    for dep in result.dependencies:
+        detail = f": {dep.detail}" if dep.detail else ""
+        print(f"  {'holds' if dep.holds else 'FAILS':<10} {dep.kind} {dep.name}{detail}")
+    if result.serves:
+        print("SERVES")
+        return 0
+    print("DOES NOT SERVE: " + "; ".join(result.failures()))
+    return 1
+
+
+def cmd_keys_show(args: argparse.Namespace) -> int:
+    from assay.core.signing import ALGORITHM, get_keyring
+
+    keys = get_keyring().public_keys()
+    if args.json:
+        _out({"algorithm": ALGORITHM, "keys": keys}, as_json=True)
+        return 0
+    if not keys:
+        print("no signing key yet; one is generated when the first hallmark is signed")
+    for key in keys:
+        role = "signing" if key["signing"] else "trusted"
+        print(f"{key['key_id']}  {role:<8} {key['public_key']}")
+    return 0
+
+
+def cmd_keys_rotate(args: argparse.Namespace) -> int:
+    from assay.core.audit import get_audit_log
+    from assay.core.signing import get_keyring
+
+    keyring = get_keyring()
+    previous = keyring.current_key_id()
+    key = keyring.rotate()
+    get_audit_log().record(
+        "signing_key.rotate",
+        "signing_key",
+        key.key_id,
+        actor="cli",
+        detail={"previous_key_id": previous},
+    )
+    if args.json:
+        _out({"key_id": key.key_id, "previous_key_id": previous}, as_json=True)
+        return 0
+    print(f"signing with {key.key_id}; {previous} stays trusted for verification")
+    return 0
+
+
+# --------------------------------------------------------------------------- #
 # parser
 # --------------------------------------------------------------------------- #
 def build_parser() -> argparse.ArgumentParser:
@@ -1004,6 +1134,40 @@ def build_parser() -> argparse.ArgumentParser:
         "verify", help="walk the hash chain; exit 1 at the first event that does not fit"
     )
     averify.set_defaults(func=cmd_audit_verify)
+
+    # hallmarks
+    hallmarks = sub.add_parser("hallmarks", help="signed release decisions")
+    hallmarks_sub = hallmarks.add_subparsers(dest="subcommand", required=True)
+    hlist = hallmarks_sub.add_parser("list", help="hallmarks, newest first")
+    hlist.add_argument("--route")
+    hlist.add_argument(
+        "--status", choices=["pending", "valid", "refused", "stale", "revoked", "superseded"]
+    )
+    hlist.add_argument("--kind", choices=["model", "prompt"])
+    hlist.add_argument("--name")
+    hlist.add_argument("--limit", type=int, default=50)
+    hlist.set_defaults(func=cmd_hallmarks_list)
+    hshow = hallmarks_sub.add_parser("show", help="one hallmark and what it was decided on")
+    hshow.add_argument("hallmark_id")
+    hshow.set_defaults(func=cmd_hallmarks_show)
+    hverify = hallmarks_sub.add_parser(
+        "verify", help="check signature, record and dependencies; exit 1 unless it serves"
+    )
+    hverify.add_argument("hallmark_id")
+    hverify.add_argument(
+        "--deep", action="store_true", help="also re-hash a model's file (slow for big models)"
+    )
+    hverify.set_defaults(func=cmd_hallmarks_verify)
+
+    # signing keys
+    keys = sub.add_parser("keys", help="the keys hallmarks are signed with")
+    keys_sub = keys.add_subparsers(dest="subcommand", required=True)
+    kshow = keys_sub.add_parser("show", help="the trusted public keys")
+    kshow.set_defaults(func=cmd_keys_show)
+    krotate = keys_sub.add_parser(
+        "rotate", help="sign with a new key from now on; earlier hallmarks still verify"
+    )
+    krotate.set_defaults(func=cmd_keys_rotate)
 
     # meta
     status = sub.add_parser("status", help="platform status summary")

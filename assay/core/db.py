@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -407,6 +407,56 @@ PORTABLE_SCHEMA_STATEMENTS: tuple[str, ...] = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS ix_artifacts_digest ON artifacts (digest)",
+    # ---------------- hallmarks (v5, docs/hallmarks.md) -------------------- #
+    # One row per hallmark request, whatever the outcome. ``body`` holds the
+    # exact canonical JSON a valid hallmark's signature covers (a draft until
+    # then); the columns beside it index what the body says, and verification
+    # checks that they still agree. Only ``status`` and the fields describing
+    # a status move ever change after the body is signed.
+    """
+    CREATE TABLE IF NOT EXISTS hallmarks (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL,
+        artifact_kind TEXT NOT NULL,
+        artifact_name TEXT NOT NULL,
+        artifact_version INTEGER NOT NULL,
+        artifact_digest TEXT NOT NULL,
+        route TEXT NOT NULL,
+        stage TEXT NOT NULL,
+        policy_digest TEXT NOT NULL,
+        decision TEXT,
+        body TEXT NOT NULL,
+        signature TEXT,
+        key_id TEXT,
+        requested_by TEXT,
+        approved_by TEXT,
+        status_reason TEXT,
+        superseded_by TEXT,
+        created_at TEXT NOT NULL,
+        decided_at TEXT,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_hallmarks_route ON hallmarks (route, status)",
+    """
+    CREATE INDEX IF NOT EXISTS ix_hallmarks_artifact
+        ON hallmarks (artifact_kind, artifact_name, artifact_version)
+    """,
+    # What each valid hallmark was decided on, by name: a registration looks
+    # up the hallmarks that depend on the name it just wrote.
+    """
+    CREATE TABLE IF NOT EXISTS hallmark_dependencies (
+        hallmark_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        version INTEGER,
+        digest TEXT,
+        binding TEXT NOT NULL,
+        detail TEXT NOT NULL DEFAULT '{}',
+        PRIMARY KEY (hallmark_id, kind, name)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_hallmark_dependencies_name ON hallmark_dependencies (kind, name)",
 )
 
 
@@ -534,7 +584,8 @@ class Database:
 
         Re-entrant: inside a transaction this thread already holds, it joins
         that one, so a change and the audit event recording it commit or roll
-        back together.
+        back together. Callbacks registered with :func:`on_commit` run once
+        the outermost transaction commits, and are dropped if it rolls back.
         """
         with self._write_lock:
             conn = self.connection
@@ -542,19 +593,43 @@ class Database:
                 yield conn
                 return
             conn.execute("BEGIN IMMEDIATE")
+            _AFTER_COMMIT.callbacks = []
             try:
                 yield conn
             except BaseException:
+                _AFTER_COMMIT.callbacks = None
                 conn.execute("ROLLBACK")
                 raise
-            else:
-                conn.execute("COMMIT")
+            conn.execute("COMMIT")
+            callbacks, _AFTER_COMMIT.callbacks = _AFTER_COMMIT.callbacks or [], None
+        for callback in callbacks:
+            try:
+                callback()
+            except Exception as exc:  # a callback must not undo a commit
+                logger.error("database.after_commit_failed", extra={"error": str(exc)})
 
     def close(self) -> None:
         conn = getattr(self._local, "conn", None)
         if conn is not None:
             conn.close()
             self._local.conn = None
+
+
+# Work to do once this thread's outermost transaction commits.
+_AFTER_COMMIT = threading.local()
+
+
+def on_commit(callback: Callable[[], None]) -> None:
+    """Run ``callback`` after this thread's open transaction commits.
+
+    Outside a transaction it runs at once. Used for side effects that must not
+    happen for a change that rolls back, such as logging an audit event.
+    """
+    callbacks = getattr(_AFTER_COMMIT, "callbacks", None)
+    if callbacks is None:
+        callback()
+    else:
+        callbacks.append(callback)
 
 
 # --------------------------------------------------------------------------- #

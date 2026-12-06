@@ -252,3 +252,23 @@ def test_verify_events_reports_the_first_bad_event():
     assert verify_events([first, second]).ok
     assert verify_events([first, {**second, "action": "c"}]).broken_seq == 2
     assert verify_events([second]).broken_seq == 2
+
+
+def test_an_event_is_logged_only_once_committed(log, db, caplog):
+    import logging
+
+    caplog.set_level(logging.INFO, logger="assay.audit")
+
+    def lines() -> list:
+        return [r for r in caplog.records if r.getMessage() == "audit"]
+
+    with pytest.raises(RuntimeError), db.transaction() as conn:
+        log.append(conn, "thing.create", "thing", "a")
+        raise RuntimeError("boom")
+    assert lines() == []
+
+    with db.transaction() as conn:
+        event = log.append(conn, "thing.create", "thing", "a")
+        assert lines() == []  # not before the commit
+    [line] = lines()
+    assert line.audit_hash == event["hash"]
