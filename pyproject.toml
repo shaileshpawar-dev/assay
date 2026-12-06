@@ -172,6 +172,7 @@ markers = [
     "pipeline: end-to-end pipeline tests (slower)",
     "slow: excluded from the default CI fast lane",
     "aws: requires real AWS credentials; skipped by default",
+    "bypass: the bypass matrix, one named test per closed row (docs/hallmarks.md)",
 ]
 filterwarnings = [
     "ignore::DeprecationWarning",

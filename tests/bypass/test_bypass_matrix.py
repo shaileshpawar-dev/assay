@@ -1,0 +1,406 @@
+"""The bypass matrix (docs/hallmarks.md, Bypass matrix).
+
+Every known path to live traffic that is closed so far has one test here,
+named after its row. Each test tries the path, then shows it led nowhere: the
+request was refused, or what serves did not change. ``test_matrix_table.py``
+checks that this module and the table in the design agree.
+"""
+
+from __future__ import annotations
+
+import joblib
+import pytest
+
+from assay.core.exceptions import (
+    ApproverIsAuthorError,
+    HallmarkRefusedError,
+    HallmarkStaleError,
+    ModelFileMismatchError,
+    NoValidHallmarkError,
+    PromotionRefusedError,
+)
+from assay.release.hallmarks import HallmarkStatus
+from tests.bypass.support import (
+    PROMPT_ROUTE,
+    model_hallmark,
+    prompt_hallmark,
+    register_prompt,
+    twin,
+)
+
+pytestmark = [pytest.mark.bypass]
+
+TICKET = {"ticket_text": "A refund was issued twice."}
+GOOD = {
+    "f1": 0.81,
+    "roc_auc": 0.86,
+    "precision": 0.8,
+    "recall": 0.8,
+    "inference_latency_p95_ms": 4,
+}
+BAR = {
+    "thresholds": {"min_f1": 0.30, "min_roc_auc": 0.55, "max_inference_latency_ms": 5000},
+    "comparison": {"min_improvement": 0.001},
+}
+
+
+def _predict(client, features, **extra):
+    return client.post("/api/v1/predict", json={"features": features, **extra})
+
+
+def _policy(repo, **sections):
+    from assay.policy.active import GATE_POLICY
+    from assay.registry.kinds import register_artifact
+
+    record, _ = register_artifact(
+        repo, "policy", GATE_POLICY, {**BAR, **sections}, author="carol"
+    )
+    return record
+
+
+def _model(registry, repo, name="churn_model", metrics=GOOD, author="alice"):
+    """A registered model version with an artifact record; nothing to load."""
+    version = registry.register(
+        name=name,
+        artifact_uri=f"file:///models/{name}.joblib",
+        metrics=metrics,
+        tags={"validation": "passed"},
+        created_by=author,
+    )
+    repo.record_model(
+        name, version.version, artifact_sha256="a" * 64, signature=None, author=author
+    )
+    return version
+
+
+# --------------------------------------------------------------------------- #
+# B01 -- B02: stages and names
+# --------------------------------------------------------------------------- #
+def test_b01_moving_an_alias_directly_is_refused_and_serves_nothing(served, sample_features):
+    from assay.schemas.common import ModelStage
+
+    candidate = twin(served.registry, served.name, served.version)
+    for stage in ("Staging", "Production"):
+        moved = served.client.post(
+            f"/api/v1/models/{served.name}/versions/{candidate}/stage",
+            json={"stage": stage, "reason": "skip the queue"},
+        )
+        assert moved.status_code == 409
+        assert moved.json()["error"]["code"] == "alias_direct_move"
+
+    # Moved in the registry itself -- in the MLflow UI, say -- it still serves
+    # nothing: nothing serves by stage.
+    for stage in (ModelStage.VALIDATION, ModelStage.STAGING, ModelStage.PRODUCTION):
+        served.registry.transition_stage(
+            served.name, candidate, stage, reason="outside Assay", actor="mallory"
+        )
+    answer = _predict(served.client, sample_features)
+    assert answer.status_code == 200, answer.text
+    assert (answer.json()["model_version"], answer.json()["hallmark_id"]) == (
+        served.version,
+        served.hallmark.id,
+    )
+
+
+def test_b02_a_new_version_under_a_served_name_changes_nothing(served, sample_features):
+    twin(served.registry, served.name, served.version)
+
+    answer = _predict(served.client, sample_features)
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["model_version"] == served.version
+    route = served.client.get(f"/api/v1/routes/{served.route}").json()
+    assert route["traffic"] == {served.hallmark.id: 100.0}
+
+
+# --------------------------------------------------------------------------- #
+# B03 -- B06: what a hallmark was decided on
+# --------------------------------------------------------------------------- #
+def test_b03_a_prompt_edited_after_its_hallmark_is_refused_and_goes_stale(prompt_route):
+    from assay.release.staleness import StalenessEngine
+
+    prompt_route.repo.db.execute(
+        "UPDATE artifacts SET content = REPLACE(content, 'triage', 'TRIAGE') "
+        "WHERE kind = 'prompt' AND version = 1"
+    )
+    prompt_route.invoker.guard.clear()  # an edit outside Assay tells no cache
+
+    with pytest.raises(NoValidHallmarkError, match="digest"):
+        prompt_route.invoker.invoke(PROMPT_ROUTE, TICKET, key="k", request_id="r")
+    [finding] = [f for f in StalenessEngine().sweep() if f.outcome != "holds"]
+    assert (finding.hallmark_id, finding.outcome) == (prompt_route.hallmark.id, "stale")
+    with pytest.raises(HallmarkStaleError):
+        prompt_route.invoker.invoke(PROMPT_ROUTE, TICKET, key="k", request_id="r")
+    assert prompt_route.upstream.requests == []
+
+
+def test_b04_a_golden_set_re_versioned_after_evaluation_stales_the_hallmark(prompt_route):
+    from assay.golden.sets import load_manifest
+    from assay.registry.kinds import register_artifact
+    from assay.release.hallmarks import get_hallmark_store
+    from tests.bypass.support import GOLDEN
+
+    manifest = load_manifest(GOLDEN)
+    relabelled = {
+        **manifest,
+        "provenance": {**manifest["provenance"], "method": "relabelled after evaluation"},
+    }
+    register_artifact(prompt_route.repo, "golden_set", "support-triage", relabelled)
+
+    record = get_hallmark_store().get(prompt_route.hallmark.id)
+    assert record.status is HallmarkStatus.STALE
+    assert "support-triage is now version 2" in record.status_reason
+    with pytest.raises(HallmarkStaleError):
+        prompt_route.invoker.invoke(PROMPT_ROUTE, TICKET, key="k", request_id="r")
+    assert prompt_route.upstream.requests == []
+
+
+def test_b06_a_looser_policy_needs_an_approver_and_decides_again(
+    db, clean_singletons, registry
+):
+    from assay.api.security import required_role
+    from assay.core.audit import get_audit_log
+    from assay.registry.artifacts import ArtifactRepository
+    from assay.release.decisions import HallmarkRequest, get_decision_service
+
+    # Only an approver may change the bar, whichever way it is reached.
+    for path in ("/api/v1/policies", "/api/v1/artifacts/policy", "/api/v1/artifacts/policy/"):
+        assert required_role("POST", path) == "approver"
+
+    repo = ArtifactRepository(db)
+    service = get_decision_service()
+    _policy(repo, thresholds={**BAR["thresholds"], "min_f1": 0.9})
+    strong = _model(registry, repo, metrics={**GOOD, "f1": 0.95})
+    weak = _model(registry, repo)
+    held = service.request(
+        HallmarkRequest(kind="model", name="churn_model", version=strong.version), actor="p"
+    )
+    with pytest.raises(HallmarkRefusedError, match="f1"):
+        service.request(
+            HallmarkRequest(kind="model", name="churn_model", version=weak.version), actor="p"
+        )
+    [refused] = service.store.recent(limit=5, status=HallmarkStatus.REFUSED)
+
+    looser = _policy(repo)
+
+    # The change is audited...
+    events = get_audit_log().recent(limit=50, action="artifact.register")
+    assert f"{looser.name}:{looser.version}" in {e["resource_id"] for e in events}
+    # ...a refusal is not revived by it...
+    assert service.store.get(refused.id).status is HallmarkStatus.REFUSED
+    # ...and the hallmark decided under the old bar is decided again under the new one.
+    replaced = service.store.get(held.id)
+    assert replaced.status is HallmarkStatus.SUPERSEDED
+    successor = service.store.get(replaced.superseded_by)
+    assert successor.policy.digest == looser.digest
+
+
+# --------------------------------------------------------------------------- #
+# B08 -- B10: pins, stages and people
+# --------------------------------------------------------------------------- #
+def test_b08_a_pin_to_an_unhallmarked_version_is_refused(served, sample_features):
+    candidate = twin(served.registry, served.name, served.version)
+
+    pinned = _predict(served.client, sample_features, model_version=candidate)
+    assert pinned.status_code == 409
+    assert pinned.json()["error"]["code"] == "no_valid_hallmark"
+    within = _predict(served.client, sample_features, model_version=served.version)
+    assert within.status_code == 200, within.text
+    assert within.json()["hallmark_id"] == served.hallmark.id
+
+
+def test_b09_a_staging_hallmark_takes_no_live_traffic(trained, prompt_route):
+    from assay.release.guard import ReleaseGuard
+    from assay.release.promotion import PromptRoutes
+    from assay.release.routes import get_route_store
+
+    staging = model_hallmark(trained.name, trained.version, stage="staging")
+    refused = trained.client.post(
+        f"/api/v1/routes/{trained.route}/promote",
+        json={"hallmark_id": staging.id, "strategy": "direct"},
+    )
+    assert refused.status_code == 409
+    assert refused.json()["error"]["code"] == "deployment_refused"
+    # Written into the route's traffic directly, it still does not serve.
+    get_route_store().update(
+        trained.route,
+        kind="model",
+        action="traffic",
+        actor="mallory",
+        traffic={staging.id: 100.0},
+    )
+    with pytest.raises(NoValidHallmarkError, match="staging hallmark"):
+        ReleaseGuard().authorize(
+            trained.route,
+            kind="model",
+            name=trained.name,
+            version=trained.version,
+            role="traffic",
+        )
+    # The same holds for a prompt.
+    prompt = prompt_hallmark(
+        register_prompt(prompt_route.repo, parameters={"max_tokens": 80}).version, "staging"
+    )
+    with pytest.raises(PromotionRefusedError, match="only a production hallmark"):
+        PromptRoutes().promote(PROMPT_ROUTE, prompt, strategy="canary", actor="carol")
+
+
+def test_b10_the_author_cannot_approve_their_own_release(db, clean_singletons, registry):
+    from assay.core.audit import get_audit_log
+    from assay.registry.artifacts import ArtifactRepository
+    from assay.release.decisions import HallmarkRequest, get_decision_service
+
+    repo = ArtifactRepository(db)
+    _policy(repo, approval={"require_manual_approval": True})
+    version = _model(registry, repo, author="alice")
+    service = get_decision_service()
+    pending = service.request(
+        HallmarkRequest(kind="model", name="churn_model", version=version.version),
+        actor="pipeline",
+    )
+    assert pending.status is HallmarkStatus.PENDING
+
+    with pytest.raises(ApproverIsAuthorError):
+        service.approve(pending.id, approver="alice", identified=True)
+
+    assert service.store.get(pending.id).status is HallmarkStatus.PENDING
+    [denied] = get_audit_log().recent(action="hallmark.approve")
+    assert denied["outcome"] == "denied"
+    approved = service.approve(pending.id, approver="bob", identified=True)
+    assert approved.status is HallmarkStatus.VALID
+
+
+# --------------------------------------------------------------------------- #
+# B12 -- B16: automation, operators, fallbacks, files and records
+# --------------------------------------------------------------------------- #
+def test_b12_retraining_deploys_only_under_a_hallmark(trained, monkeypatch):
+    import assay.retraining.pipeline as pipeline_module
+    from assay.deployment.manager import DeploymentManager
+    from assay.registry.artifacts import ArtifactRepository
+    from assay.release.hallmarks import get_hallmark_store
+    from assay.retraining.pipeline import RetrainingPipeline
+    from assay.training.approval import compare_to_production
+
+    # The baseline goes to Production through the gate; after that, a release
+    # here needs a person.
+    approved = trained.client.post(
+        f"/api/v1/models/{trained.name}/versions/{trained.version}/approve",
+        json={"target_stage": "Production", "comment": "the baseline"},
+    )
+    assert approved.status_code == 200, approved.text
+    _policy(ArtifactRepository(), approval={"require_manual_approval": True})
+
+    def candidate_wins(candidate, incumbent, settings=None, policy=None):
+        return compare_to_production(
+            candidate.metrics,
+            {"roc_auc": 0.55, "f1": 0.40},
+            candidate_version=candidate.version,
+            baseline_version=incumbent.version if incumbent else None,
+            settings=settings,
+            policy=policy,
+        )
+
+    monkeypatch.setattr(pipeline_module, "compare_on_shared_holdout", candidate_wins)
+    manager = DeploymentManager(registry=trained.registry, settings=trained.settings)
+    deployed: list[object] = []
+    monkeypatch.setattr(manager, "deploy", lambda *a, **k: deployed.append(a))
+
+    result = RetrainingPipeline(
+        settings=trained.settings, registry=trained.registry, deployment_manager=manager
+    ).run(force=True, deploy=True, collect_production_data=False)
+
+    # It beat production and passed every automated check; its hallmark waits
+    # for a person, so nothing was deployed.
+    assert result.comparison.candidate_is_better
+    assert result.deployed is False and deployed == []
+    assert trained.registry.get_production(trained.name).version == trained.version
+    waiting = get_hallmark_store().recent(limit=10, status=HallmarkStatus.PENDING)
+    assert result.candidate_version in {h.artifact.version for h in waiting}
+
+
+def test_b13_an_operator_override_is_only_a_forced_hallmark(trained):
+    from assay.cli import main
+    from assay.core.audit import get_audit_log
+    from assay.release.decisions import HallmarkRequest, get_decision_service
+
+    # The API has no override at all: a `force` field is not even read...
+    forced_api = trained.client.post(
+        "/api/v1/deployments",
+        json={"model_name": trained.name, "model_version": trained.version, "force": True},
+    )
+    assert forced_api.status_code == 409
+    assert forced_api.json()["error"]["code"] == "deployment_refused"
+    # ...and the old CLI flag refuses, pointing at the one way that remains.
+    assert main(["deploy", "--version", str(trained.version), "--force"]) == 2
+
+    forced = get_decision_service().force(
+        HallmarkRequest(kind="model", name=trained.name, version=trained.version),
+        actor="operator",
+        reason="incident 42: the gate cannot score this release",
+    )
+    assert forced.forced and forced.signed
+    shown = trained.client.get(f"/api/v1/hallmarks/{forced.id}").json()
+    assert shown["forced"] is True
+    [event] = get_audit_log().recent(action="hallmark.force")
+    assert event["actor"] == "operator" and event["hallmark_id"] == forced.id
+
+
+def test_b14_the_registry_fallback_serves_only_under_a_production_hallmark(
+    trained, sample_features
+):
+    from assay.release.decisions import get_decision_service
+    from assay.schemas.common import ModelStage
+
+    # Moved to Production outside Assay, with nothing deployed: refused.
+    for stage in (ModelStage.VALIDATION, ModelStage.STAGING, ModelStage.PRODUCTION):
+        trained.registry.transition_stage(
+            trained.name, trained.version, stage, reason="outside Assay", actor="mallory"
+        )
+    refused = _predict(trained.client, sample_features)
+    assert refused.status_code == 409
+    assert refused.json()["error"]["code"] == "no_valid_hallmark"
+
+    hallmark = model_hallmark(trained.name, trained.version)
+    answer = _predict(trained.client, sample_features)
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["hallmark_id"] == hallmark.id
+
+    get_decision_service().revoke(hallmark.id, actor="carol", reason="test")
+    again = _predict(trained.client, sample_features)
+    assert again.status_code == 409
+
+
+def test_b15_a_model_file_swapped_behind_its_hallmark_is_never_loaded(
+    registry, settings, tmp_path, monkeypatch
+):
+    from assay.deployment.model_cache import ModelCache
+    from assay.registry.artifacts import record_model_version
+
+    path = tmp_path / "model.joblib"
+    joblib.dump({"weights": [1, 2, 3]}, path)
+    version = registry.register(name="churn_model", artifact_uri=path.as_uri(), metrics={})
+    record_model_version(version, path)
+    joblib.dump({"weights": "swapped"}, path)
+
+    unpickled: list[object] = []
+    monkeypatch.setattr(joblib, "load", lambda *a, **k: unpickled.append(a) or {})
+    with pytest.raises(ModelFileMismatchError, match="does not hash"):
+        ModelCache(registry=registry, settings=settings).get("churn_model", version.version)
+    assert unpickled == []
+
+
+def test_b16_a_hallmark_record_edited_to_cover_another_artifact_fails(prompt_route):
+    from assay.release.hallmarks import get_hallmark_store, verify_hallmark
+
+    other = register_prompt(prompt_route.repo, parameters={"max_tokens": 60})
+    prompt_route.repo.db.execute(
+        "UPDATE hallmarks SET artifact_version = ?, artifact_digest = ? WHERE id = ?",
+        (other.version, other.digest, prompt_route.hallmark.id),
+    )
+    prompt_route.invoker.guard.clear()
+
+    record = get_hallmark_store().get(prompt_route.hallmark.id)
+    verification = verify_hallmark(record)
+    assert verification.signature_valid and not verification.record_consistent
+    with pytest.raises(NoValidHallmarkError):
+        prompt_route.invoker.invoke(PROMPT_ROUTE, TICKET, key="k", request_id="r")
+    assert prompt_route.upstream.requests == []

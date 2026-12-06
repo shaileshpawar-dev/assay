@@ -500,28 +500,31 @@ unresolved.
 
 ## Bypass matrix
 
-Every known path to live traffic, and what closes it. Each closed row is one
-named test in `tests/bypass/`. A test checks that this table and those tests
-agree, so a row cannot be marked closed without one.
+Every known path to live traffic, and what closes it. Each closed row names
+the test in `tests/bypass/test_bypass_matrix.py` that tries the path and shows
+it led nowhere; a row still open names the phase that closes it.
+`tests/bypass/test_matrix_table.py` checks that this table and those tests
+agree: every named test exists, every bypass test is named here, and no row of
+a finished phase is left open. CI runs them as their own lane.
 
-| Row | Path to live traffic | Closed by | Phase |
-|---|---|---|---|
-| B01 | Move an alias directly | `alias_direct_move`; nothing serves by stage | 2 |
-| B02 | Register a new version under a served name | Routes point at hallmarks, not at names | 2 |
-| B03 | Edit the prompt after its hallmark | The record no longer matches its digest, so the hallmark goes stale | 2 |
-| B04 | Re-version the golden set after evaluation | Golden sets are bound by name, so the hallmark goes stale | 2 |
-| B05 | Swap or update the judge | Judges are bound by name; recalibration is required (I3) | 5 |
-| B06 | Loosen the policy after the decision | Re-decision under the new policy; policy edits need an approver and are audited | 2 |
-| B07 | Call the governed model on the gateway directly | Key scoping | 3 |
-| B08 | Pin a request to an unhallmarked version | Pins resolve only within hallmarks | 2 |
-| B09 | Send live traffic to a staging hallmark | I6 | 2 |
-| B10 | Approve your own release | I5 | 2 |
-| B11 | Promote on online evidence alone | I8 | 6 |
-| B12 | Retraining auto-deploy | Needs a hallmark like any candidate | 2 |
-| B13 | Operator force from the CLI | Only as an audited forced hallmark, flagged in the console | 2 |
-| B14 | Registry fallback when nothing is deployed | Production-only fallback, under a hallmark | 2 |
-| B15 | Swap the model file behind a hallmark | The file's hash is checked before it is loaded | 2 |
-| B16 | Edit a hallmark's record to cover another artifact | Verification compares the record with the signed body | 2 |
+| Row | Path to live traffic | Closed by | Phase | Test |
+|---|---|---|---|---|
+| B01 | Move an alias directly | `alias_direct_move`; nothing serves by stage | 2 | `test_b01_moving_an_alias_directly_is_refused_and_serves_nothing` |
+| B02 | Register a new version under a served name | Routes point at hallmarks, not at names | 2 | `test_b02_a_new_version_under_a_served_name_changes_nothing` |
+| B03 | Edit the prompt after its hallmark | The record no longer matches its digest, so the hallmark goes stale | 2 | `test_b03_a_prompt_edited_after_its_hallmark_is_refused_and_goes_stale` |
+| B04 | Re-version the golden set after evaluation | Golden sets are bound by name, so the hallmark goes stale | 2 | `test_b04_a_golden_set_re_versioned_after_evaluation_stales_the_hallmark` |
+| B05 | Swap or update the judge | Judges are bound by name; recalibration is required (I3) | 5 | open |
+| B06 | Loosen the policy after the decision | Re-decision under the new policy; policy edits need an approver and are audited | 2 | `test_b06_a_looser_policy_needs_an_approver_and_decides_again` |
+| B07 | Call the governed model on the gateway directly | Key scoping | 3 | open |
+| B08 | Pin a request to an unhallmarked version | Pins resolve only within hallmarks | 2 | `test_b08_a_pin_to_an_unhallmarked_version_is_refused` |
+| B09 | Send live traffic to a staging hallmark | I6 | 2 | `test_b09_a_staging_hallmark_takes_no_live_traffic` |
+| B10 | Approve your own release | I5 | 2 | `test_b10_the_author_cannot_approve_their_own_release` |
+| B11 | Promote on online evidence alone | I8 | 6 | open |
+| B12 | Retraining auto-deploy | Needs a hallmark like any candidate | 2 | `test_b12_retraining_deploys_only_under_a_hallmark` |
+| B13 | Operator force from the CLI | Only as an audited forced hallmark, flagged in the console | 2 | `test_b13_an_operator_override_is_only_a_forced_hallmark` |
+| B14 | Registry fallback when nothing is deployed | Production-only fallback, under a hallmark | 2 | `test_b14_the_registry_fallback_serves_only_under_a_production_hallmark` |
+| B15 | Swap the model file behind a hallmark | The file's hash is checked before it is loaded | 2 | `test_b15_a_model_file_swapped_behind_its_hallmark_is_never_loaded` |
+| B16 | Edit a hallmark's record to cover another artifact | Verification compares the record with the signed body | 2 | `test_b16_a_hallmark_record_edited_to_cover_another_artifact_fails` |
 
 B15 and B16 are additions to the blueprint's matrix.
 
