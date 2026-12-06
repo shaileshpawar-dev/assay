@@ -129,11 +129,19 @@ def _pem(private: Ed25519PrivateKey) -> bytes:
     )
 
 
-def _mtime(path: Path) -> float | None:
+def _stamp(path: Path) -> tuple[int, int, int] | None:
+    """What tells one key file from the next: its file id, mtime and size.
+
+    The mtime alone is not enough. Windows advances file times in clock ticks
+    of about 15 ms, and some filesystems in whole seconds, so a rotation soon
+    after the key was written can leave the mtime and size unchanged. A
+    rotation replaces the file, though, and that gives the path a new file id.
+    """
     try:
-        return path.stat().st_mtime_ns / 1e9
+        found = path.stat()
     except FileNotFoundError:
         return None
+    return found.st_ino, found.st_mtime_ns, found.st_size
 
 
 def _write_owner_only(path: Path, data: bytes, exclusive: bool) -> None:
@@ -152,7 +160,7 @@ class Keyring:
         self.settings = settings or get_settings()
         self._lock = threading.RLock()
         self._key: SigningKey | None = None
-        self._key_mtime: float | None = None
+        self._key_stamp: tuple[int, int, int] | None = None
         self._trusted: dict[str, bytes] | None = None
 
     # -- locations ---------------------------------------------------------- #
@@ -179,11 +187,11 @@ class Keyring:
                     self._publish(self._key)
                 return self._key
             path = self.key_path
-            mtime = _mtime(path)
-            if self._key is None or mtime != self._key_mtime:
-                key = self._generate(path) if mtime is None else self._read(path)
+            stamp = _stamp(path)
+            if self._key is None or stamp != self._key_stamp:
+                key = self._generate(path) if stamp is None else self._read(path)
                 self._publish(key)
-                self._key, self._key_mtime = key, _mtime(path)
+                self._key, self._key_stamp = key, _stamp(path)
             return self._key
 
     def _read(self, path: Path) -> SigningKey:
@@ -249,7 +257,7 @@ class Keyring:
             os.replace(temporary, self.key_path)
             key = SigningKey.of(private, "file")
             self._publish(key)
-            self._key, self._key_mtime = key, _mtime(self.key_path)
+            self._key, self._key_stamp = key, _stamp(self.key_path)
             logger.warning(
                 "signing.key_rotated", extra={"from_key_id": old.key_id, "key_id": key.key_id}
             )

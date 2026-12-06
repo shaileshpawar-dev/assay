@@ -110,6 +110,19 @@ def test_another_process_signs_with_the_rotated_key(keyring):
     assert other.sign(BODY)[0] == new.key_id
 
 
+def test_a_rotation_within_one_clock_tick_is_still_seen(keyring):
+    """Windows file times move in ~15 ms ticks: a rotation that soon after the
+    key was written leaves the same mtime and size. The new file id shows it."""
+    other = Keyring(keyring.settings)
+    other.signing_key()
+    before = keyring.key_path.stat()
+    new = keyring.rotate()
+    os.utime(keyring.key_path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert keyring.key_path.stat().st_size == before.st_size
+
+    assert other.sign(BODY)[0] == new.key_id
+
+
 def test_a_key_from_a_secret_store_is_used_and_cannot_be_rotated_here(settings, tmp_path):
     private = Ed25519PrivateKey.generate()
     keyring = Keyring(_settings(settings, tmp_path, signing_key=SecretStr(_pem(private))))
