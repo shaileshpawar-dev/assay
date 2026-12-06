@@ -59,10 +59,12 @@ class FakeManager:
 
     def __init__(self, error: Exception | None = None) -> None:
         self.calls: list[tuple[str, str, str]] = []
+        self.versions: list[int | None] = []
         self.error = error
 
     def rollback(self, endpoint_name, reason, actor, to_version=None):
         self.calls.append((endpoint_name, reason, actor))
+        self.versions.append(to_version)
         if self.error is not None:
             raise self.error
         return SimpleNamespace(succeeded=True, rolled_back_to=1, message="")
@@ -147,6 +149,19 @@ def _serve(route, kind, current, previous=None):
         traffic={current: 100.0},
         current=current,
         previous=previous,
+    )
+
+
+def _canary(route, kind, hallmark_id, share=20.0):
+    """``hallmark_id`` beside the route's current hallmark, at ``share`` percent."""
+    routes = get_route_store()
+    current = routes.get(route).current
+    return routes.update(
+        route,
+        kind=kind,
+        action="traffic",
+        actor="test",
+        traffic={current: 100.0 - share, hallmark_id: share},
     )
 
 
@@ -382,6 +397,88 @@ def test_revoking_a_hallmark_moves_its_route(service, repo):
         ReleaseGuard().authorize(
             PROMPT_ROUTE, kind="prompt", name="support-summary", version=2, role="pin"
         )
+
+
+def test_revoking_a_canary_returns_its_share_to_the_current_hallmark(service, repo):
+    """The route served its current hallmark before the canary, not the one
+    before that: withdrawing a canary does not roll the route back past it."""
+    _golden(repo)
+    first = _prompt_hallmark(service, _prompt(repo).version)
+    second = _prompt_hallmark(service, _prompt(repo, parameters={"max_tokens": 120}).version)
+    canary = _prompt_hallmark(service, _prompt(repo, parameters={"max_tokens": 80}).version)
+    _serve(PROMPT_ROUTE, "prompt", second.id, previous=first.id)
+    _canary(PROMPT_ROUTE, "prompt", canary.id)
+
+    service.revoke(canary.id, actor="dana", reason="it leaks ticket text")
+
+    route = get_route_store().get(PROMPT_ROUTE)
+    assert (route.current, route.previous, route.traffic) == (
+        second.id,
+        first.id,
+        {second.id: 100.0},
+    )
+    change = get_route_store().history(PROMPT_ROUTE, limit=1)[0]
+    assert (change.action, change.actor, change.hallmark_id) == (
+        "rollback",
+        "system",
+        second.id,
+    )
+    assert "revoked by dana" in change.reason
+
+
+def test_a_revoked_model_canary_is_withdrawn_to_the_version_serving(
+    service, registry, repo, manager
+):
+    version = _model(registry, repo)
+    incumbent = _model_hallmark(service, version.version)
+    _serve(ENDPOINT, "model", incumbent.id)
+    better = _model(registry, repo, metrics={**GOOD, "roc_auc": 0.95}, sha="b")
+    canary = _model_hallmark(service, better.version)
+    _canary(ENDPOINT, "model", canary.id)
+
+    service.revoke(canary.id, actor="dana", reason="its labels were wrong")
+
+    # Through the deployment manager, so the provider stops routing it too, and
+    # to the version already serving rather than the one before it.
+    assert manager.versions == [version.version]
+    [(endpoint, reason, actor)] = manager.calls
+    assert (endpoint, actor) == (ENDPOINT, "system")
+    assert canary.id in reason
+
+
+def test_a_revoked_current_never_hands_its_canary_all_of_the_traffic(service, repo):
+    """A rollback returns only to a hallmark that was once the route's current;
+    one that only held a canary's share was never trusted with all of it."""
+    _golden(repo)
+    first = _prompt_hallmark(service, _prompt(repo).version)
+    canary = _prompt_hallmark(service, _prompt(repo, parameters={"max_tokens": 120}).version)
+    _serve(PROMPT_ROUTE, "prompt", first.id)
+    _canary(PROMPT_ROUTE, "prompt", canary.id)
+
+    service.revoke(first.id, actor="dana", reason="it leaks ticket text")
+
+    route = get_route_store().get(PROMPT_ROUTE)
+    assert (route.current, route.traffic) == (first.id, {first.id: 80.0, canary.id: 20.0})
+    refusals = [e for e in service.audit_log.recent(limit=20) if e["action"] == "route.refuse"]
+    assert refusals and refusals[0]["resource_id"] == PROMPT_ROUTE
+
+
+def test_a_model_rollback_never_targets_a_hallmark_that_only_held_a_canary(
+    service, registry, repo, settings
+):
+    from assay.deployment.manager import DeploymentManager
+
+    version = _model(registry, repo)
+    incumbent = _model_hallmark(service, version.version)
+    _serve(ENDPOINT, "model", incumbent.id)
+    better = _model(registry, repo, metrics={**GOOD, "roc_auc": 0.95}, sha="b")
+    _canary(ENDPOINT, "model", _model_hallmark(service, better.version).id)
+    deployment = SimpleNamespace(
+        endpoint_name=ENDPOINT, model_name=MODEL, current_version=version.version
+    )
+
+    with pytest.raises(RollbackError, match="no rollback target"):
+        DeploymentManager(settings=settings).rollback_target(deployment)
 
 
 def test_a_dry_run_sweep_changes_nothing(service, repo):

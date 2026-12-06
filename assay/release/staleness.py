@@ -47,7 +47,7 @@ from assay.release.hallmarks import (
     HallmarkStore,
     get_hallmark_store,
 )
-from assay.release.promotion import previous_valid
+from assay.release.promotion import previous_valid, serving_production
 from assay.release.routes import Route, RouteStore, get_route_store
 
 if TYPE_CHECKING:
@@ -322,6 +322,14 @@ class StalenessEngine:
         self, route: Route, record: Hallmark, reason: str, actor: str
     ) -> RouteReaction:
         why = f"hallmark {record.id} is {record.status.value}: {reason}"
+        if record.id != route.current:
+            # A share beside the route's current hallmark: a canary. What the
+            # route served before it is the current hallmark, not the one
+            # before that, so the share goes back to the current one while it
+            # still serves -- the route does not roll back past it.
+            kept = self._serving_current(route)
+            if kept is not None:
+                return self._withdraw(route, record, kept, why, actor)
         if route.kind == "model":
             return self._roll_back_model(route, record, why, actor)
         target = self._fallback_target(route, record)
@@ -348,6 +356,56 @@ class StalenessEngine:
         return RouteReaction(
             route.name, "rolled_back", f"returned to {target.id}", hallmark_id=target.id
         )
+
+    def _serving_current(self, route: Route) -> Hallmark | None:
+        if route.current is None:
+            return None
+        return serving_production(
+            route.current,
+            route,
+            hallmarks=self.store,
+            repository=self.repository,
+            settings=self.settings,
+        )
+
+    def _withdraw(
+        self, route: Route, record: Hallmark, kept: Hallmark, why: str, actor: str
+    ) -> RouteReaction:
+        """Give ``record``'s share of traffic back to the current hallmark."""
+        effect = f"withdrew {record.id}: its share returned to {kept.id}"
+        if route.kind == "model":
+            # Through the deployment manager, so the provider routes it too. A
+            # canary job still running is refused at its next step, and aborts
+            # to the same version.
+            try:
+                result = self.manager.rollback(
+                    endpoint_name=route.name,
+                    to_version=kept.artifact.version,
+                    reason=why,
+                    actor="system",
+                )
+            except AssayError as exc:
+                return self._refuse(
+                    route, record, why, actor, f"it cannot be withdrawn: {exc.message}"
+                )
+            if not result.succeeded:
+                return self._refuse(
+                    route, record, why, actor, f"the withdrawal failed: {result.message}"
+                )
+            return RouteReaction(route.name, "rolled_back", effect, hallmark_id=kept.id)
+        traffic = {h: w for h, w in route.traffic.items() if h != record.id}
+        traffic[kept.id] = traffic.get(kept.id, 0.0) + route.traffic.get(record.id, 0.0)
+        self.routes.update(
+            route.name,
+            kind=route.kind,
+            action="rollback",
+            actor="system",
+            reason=why,
+            hallmark_id=kept.id,
+            traffic=traffic,
+            shadow=[h for h in route.shadow if h != record.id],
+        )
+        return RouteReaction(route.name, "rolled_back", effect, hallmark_id=kept.id)
 
     def _roll_back_model(
         self, route: Route, record: Hallmark, why: str, actor: str

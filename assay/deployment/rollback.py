@@ -148,7 +148,11 @@ class RollbackManager:
             state=DeploymentState.ROLLED_BACK,
             health=health.status,
             current_version=target,
-            previous_version=rolled_from,
+            # Withdrawing a canary "rolls back" to the version already serving:
+            # what came before that version is still what came before it.
+            previous_version=(
+                rolled_from if rolled_from != target else deployment.previous_version
+            ),
             candidate_version=None,
             shadow_version=None,
             traffic=split.as_dict(),

@@ -583,10 +583,10 @@ class DeploymentManager:
         serving = (
             current.artifact.version if current is not None else deployment.current_version
         )
+        # Only a hallmark that was once the route's current: one that only held
+        # a canary's share was never trusted with all of the traffic.
         candidates = [route.previous] + [
-            hallmark
-            for change in self.routes.history(endpoint, limit=200)
-            for hallmark in (change.current, *change.traffic)
+            change.current for change in self.routes.history(endpoint, limit=200)
         ]
         for hallmark_id in dict.fromkeys(h for h in candidates if h and h != route.current):
             record = usable(hallmark_id)

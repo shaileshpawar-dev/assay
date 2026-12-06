@@ -39,6 +39,40 @@ STRATEGIES = (*LIVE, "shadow")
 _HISTORY = 200
 
 
+def serving_production(
+    hallmark_id: str,
+    route: Route,
+    *,
+    hallmarks: HallmarkStore,
+    repository: ArtifactRepository,
+    settings: Settings | None = None,
+    now: str | None = None,
+) -> Hallmark | None:
+    """``hallmark_id``'s hallmark if it may take ``route``'s live traffic now: a
+    valid production hallmark for the route, intact, and -- for a prompt --
+    still naming the endpoint its route calls. Otherwise None."""
+    candidate = hallmarks.find(hallmark_id)
+    if candidate is None or candidate.scope.stage != "production":
+        return None
+    problem = hallmark_problem(
+        candidate,
+        route=route.name,
+        kind=candidate.artifact.kind,
+        name=candidate.artifact.name,
+        stages=("production",),
+        keyring=hallmarks.keyring,
+        repository=repository,
+        now=now or utcnow_iso(),
+    )
+    if problem is not None:
+        return None
+    if candidate.upstream is not None and not (
+        check_upstream(candidate.upstream, settings or get_settings(), route.name).holds
+    ):
+        return None
+    return candidate
+
+
 def previous_valid(
     route: Route,
     *,
@@ -49,34 +83,27 @@ def previous_valid(
     settings: Settings | None = None,
 ) -> Hallmark | None:
     """The route's previous hallmark if it still serves as production, else the
-    newest one in the route's history that does. A prompt hallmark must also
-    still name the endpoint its route calls."""
+    newest one that was once the route's current and still does. A prompt
+    hallmark must also still name the endpoint its route calls.
+
+    A hallmark that only ever held a share -- a canary, or a blue/green's idle
+    colour at 0% -- was never trusted with all of the route's traffic, so a
+    rollback never hands it all of it."""
     settings = settings or get_settings()
     candidates: list[str | None] = [route.previous]
-    for change in routes.history(route.name, limit=_HISTORY):
-        candidates += [change.current, *change.traffic]
+    candidates += [change.current for change in routes.history(route.name, limit=_HISTORY)]
     now = utcnow_iso()
     for hallmark_id in dict.fromkeys(h for h in candidates if h and h not in exclude):
-        candidate = hallmarks.find(hallmark_id)
-        if candidate is None or candidate.scope.stage != "production":
-            continue
-        problem = hallmark_problem(
-            candidate,
-            route=route.name,
-            kind=candidate.artifact.kind,
-            name=candidate.artifact.name,
-            stages=("production",),
-            keyring=hallmarks.keyring,
+        found = serving_production(
+            hallmark_id,
+            route,
+            hallmarks=hallmarks,
             repository=repository,
+            settings=settings,
             now=now,
         )
-        if problem is not None:
-            continue
-        if candidate.upstream is not None and not (
-            check_upstream(candidate.upstream, settings, route.name).holds
-        ):
-            continue
-        return candidate
+        if found is not None:
+            return found
     return None
 
 

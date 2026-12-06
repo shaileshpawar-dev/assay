@@ -202,8 +202,10 @@ and after, and the hallmark.
   strategies (direct, blue-green, canary) need a `production` hallmark;
   `shadow` also accepts a `staging` one (I6).
 - **Rollback** returns the route to its previous hallmark if that is still
-  valid. Otherwise it uses the newest valid `production` hallmark in the
-  route's history, and if there is none it refuses rather than guess.
+  valid. Otherwise it uses the newest valid `production` hallmark that was
+  once the route's `current`, and if there is none it refuses rather than
+  guess. A hallmark that only ever held a canary's share was never trusted
+  with all of the traffic, so a rollback never hands it all of it.
 
 **Model routes** keep the deployment manager, with its strategies, jobs and
 health gates. A deployment now names the hallmark it rolls out. Every traffic
@@ -330,7 +332,11 @@ What happens next is the `on_stale` setting of the policy in force:
 - `fallback`: the route returns to its previous valid hallmark (I9), as a
   rollback by `system`, and that rollback is audited. If no previous hallmark
   is valid, the route refuses. A model route falls back through the
-  deployment manager, so the provider routes the restored version too.
+  deployment manager, so the provider routes the restored version too. A
+  stale **canary** is withdrawn instead: its share goes back to the route's
+  `current` hallmark while that one still serves, and `current` and
+  `previous` stay as they were. What the route served before the canary is
+  its current hallmark, so it does not roll back past it.
 - `refuse`: requests on the route get `hallmark_stale` (409) until a new
   hallmark is promoted.
 

@@ -264,3 +264,23 @@ def test_previous_valid_never_returns_an_excluded_hallmark(repo, decisions, rout
     assert found({second.id}) == first.id
     assert found({first.id}) == second.id
     assert found({first.id, second.id}) is None
+
+
+def test_a_rollback_never_hands_a_canary_all_of_the_traffic(repo, decisions, routes):
+    """A hallmark that only held a canary's share is no rollback target."""
+    first = _hallmark(repo, decisions)
+    canary = _hallmark(repo, decisions, max_tokens=120)
+    routes.promote(ROUTE, first, actor="carol")
+    route = routes.promote(ROUTE, canary, strategy="canary", weight=20, actor="carol")
+
+    found = previous_valid(
+        route,
+        exclude={first.id},
+        routes=get_route_store(),
+        hallmarks=decisions.store,
+        repository=repo,
+    )
+    assert found is None
+    with pytest.raises(PromotionRefusedError, match="nothing to roll back to"):
+        routes.rollback(ROUTE, actor="carol", reason="test")
+    assert get_route_store().get(ROUTE).traffic == {first.id: 80.0, canary.id: 20.0}
