@@ -117,7 +117,10 @@ kind:
 **Models** keep the Phase 1 gate, now reported check by check:
 
 - `staging`: the policy's absolute thresholds on the version's recorded test
-  metrics, and clean validation where the policy requires it.
+  metrics, and clean validation where the policy requires it. Training records
+  the validation result on the version (the `validation` tag). A version
+  registered before that shows `not recorded`, and is treated as passed: it
+  was registered after training, which validates first.
 - `production`: the same, plus the comparison with the incumbent on the shared
   holdout (the incumbent named by digest), and a human where
   `approval.require_manual_approval` is set.
@@ -130,7 +133,13 @@ scored against labels, paired with the incumbent -- is Phase 4.
   renders inside the Phase 1 sandbox and limits, with the item's `input` as
   the variables.
 - `output_schema`: the prompt declares one, where the policy requires it.
-- `upstream`: the route's endpoint is configured and names a model.
+- `upstream`: the route's endpoint is configured and names a model. The
+  endpoint comes from `invoke.routes`, else `invoke.default_endpoint`.
+
+Every request names its artifact version; the route defaults to the model's
+endpoint or the prompt's target route. A model is hallmarked only for its own
+endpoint. The checks are recorded in the signed body as they came out, with
+what was observed and the threshold.
 
 The policy gains two sections:
 
@@ -152,7 +161,8 @@ still the digest that registering the same policy would give.
 
 Where the policy needs a human, the approver must hold the approver role and
 must not be the artifact's author: the principal that trained, uploaded or
-registered it. An author approving their own release is refused with
+registered it. A training run records who asked for it as the version's
+author; a version whose author is unknown (`system`) has none to exclude. An author approving their own release is refused with
 `approver_is_author` (403). Approval re-runs every check, and a check that now
 fails refuses the hallmark.
 
@@ -163,8 +173,9 @@ API keys. The development profile's policy needs no human.
 
 ### Forced hallmarks
 
-`assay hallmarks force` issues a hallmark whose decision is `forced`. It is
-available only from the CLI; there is no API route. The checks still run and
+`assay hallmarks force <kind> <name> <version> --reason ...` issues a hallmark
+whose decision is `forced`. It is available only from the CLI; there is no API
+route. The checks still run and
 are recorded as they came out. A reason is required, and the hallmark is
 signed, audited and flagged wherever it is shown. This is the blueprint's
 "operator force from the CLI", and it replaces `deploy --force`.
@@ -246,7 +257,7 @@ Each hallmark records what it was decided on:
 | the artifact | its record still hashes to its digest, and a model's file still hashes to its recorded SHA-256 |
 | the policy | the policy in force for the scope is the one the hallmark names |
 | each golden set | the newest version of that name is the one the hallmark names |
-| the upstream (prompts) | the configured endpoint still names the model the hallmark names |
+| the upstream (prompts) | the route still calls the endpoint the hallmark names, and that endpoint still names the same model |
 | its age | it is younger than the policy's `max_age_days`, if set |
 | judges, load profiles | Phases 5 and 7 |
 
@@ -361,6 +372,10 @@ upgraded. They are tamper-evident from that moment on, not before.
 | `POST /api/v1/invoke/{route}` | engineer | Render the hallmarked prompt and call its upstream |
 | `GET /api/v1/resolve/{route}` | viewer | What would serve a request, under the same refusals |
 | `GET /api/v1/audit/verify` | viewer | Verify the audit hash chain |
+
+On the command line: `assay hallmarks list|show|verify|request|revoke`,
+`assay hallmarks force` (CLI only), `assay keys show|rotate` and
+`assay audit verify`.
 
 Kept, now pointed at hallmarks:
 

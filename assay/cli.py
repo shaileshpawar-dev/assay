@@ -116,7 +116,7 @@ def cmd_train(args: argparse.Namespace) -> int:
         tune=args.tune,
         run_name=args.run_name,
     )
-    result = train_model(request)
+    result = train_model(request, created_by="cli")
     _rule("training complete")
     metrics = result.evaluation.metrics if result.evaluation else None
     print(f"  run id           : {result.run_id}")
@@ -867,11 +867,7 @@ def cmd_hallmarks_show(args: argparse.Namespace) -> int:
         print(f"  reason     {record.reason}")
     if record.status_reason:
         print(f"  status     {record.status.value}: {record.status_reason}")
-    for check in record.checks:
-        mark = "pass" if check.passed else ("FAIL" if check.blocking else "warn")
-        print(
-            f"  check      {mark}  {check.name}{'  ' + check.detail if check.detail else ''}"
-        )
+    _print_checks(record)
     for dep in dependencies:
         version = f" v{dep.version}" if dep.version is not None else ""
         print(f"  depends on {dep.kind} {dep.name}{version} ({dep.binding})")
@@ -901,6 +897,71 @@ def cmd_hallmarks_verify(args: argparse.Namespace) -> int:
         return 0
     print("DOES NOT SERVE: " + "; ".join(result.failures()))
     return 1
+
+
+def _hallmark_request(args: argparse.Namespace, reason: str | None) -> Any:
+    from assay.release.decisions import HallmarkRequest
+
+    return HallmarkRequest(
+        kind=args.kind,
+        name=args.name,
+        version=args.version,
+        stage=args.stage,
+        route=args.route,
+        golden_set=args.golden_set,
+        reason=reason,
+    )
+
+
+def _print_checks(record: Any) -> None:
+    for check in record.checks:
+        mark = "pass" if check.passed else ("FAIL" if check.blocking else "warn")
+        print(
+            f"  check      {mark}  {check.name}{'  ' + check.detail if check.detail else ''}"
+        )
+
+
+def cmd_hallmarks_request(args: argparse.Namespace) -> int:
+    from assay.release.decisions import get_decision_service
+
+    record = get_decision_service().request(_hallmark_request(args, args.reason), actor="cli")
+    if args.json:
+        _out(record.view(), as_json=True)
+        return 0
+    print(_hallmark_line(record))
+    _print_checks(record)
+    if record.status.value == "pending":
+        print(
+            f"  {record.status_reason}: an approver approves it with "
+            f"POST /api/v1/hallmarks/{record.id}/approve"
+        )
+    return 0
+
+
+def cmd_hallmarks_force(args: argparse.Namespace) -> int:
+    from assay.release.decisions import get_decision_service
+
+    record = get_decision_service().force(
+        _hallmark_request(args, args.reason), actor="cli", reason=args.reason
+    )
+    if args.json:
+        _out(record.view(), as_json=True)
+        return 0
+    print(_hallmark_line(record))
+    _print_checks(record)
+    print("  forced: signed and audited as forced, and flagged wherever it is shown")
+    return 0
+
+
+def cmd_hallmarks_revoke(args: argparse.Namespace) -> int:
+    from assay.release.decisions import get_decision_service
+
+    record = get_decision_service().revoke(args.hallmark_id, actor="cli", reason=args.reason)
+    if args.json:
+        _out(record.view(), as_json=True)
+        return 0
+    print(_hallmark_line(record))
+    return 0
 
 
 def cmd_keys_show(args: argparse.Namespace) -> int:
@@ -1158,6 +1219,31 @@ def build_parser() -> argparse.ArgumentParser:
         "--deep", action="store_true", help="also re-hash a model's file (slow for big models)"
     )
     hverify.set_defaults(func=cmd_hallmarks_verify)
+    for command, helptext in (
+        ("request", "decide a hallmark for one artifact version, route and stage"),
+        ("force", "issue a forced hallmark: the checks run and are recorded, then ignored"),
+    ):
+        hreq = hallmarks_sub.add_parser(command, help=helptext)
+        hreq.add_argument("kind", choices=["model", "prompt"])
+        hreq.add_argument("name")
+        hreq.add_argument("version", type=int)
+        hreq.add_argument("--stage", choices=["staging", "production"], default="production")
+        hreq.add_argument(
+            "--route", help="default: the model's endpoint or the prompt's route"
+        )
+        hreq.add_argument(
+            "--golden-set", dest="golden_set", help="prompts: a golden set's name"
+        )
+        hreq.add_argument(
+            "--reason", required=command == "force", help="why (required to force)"
+        )
+        hreq.set_defaults(
+            func=cmd_hallmarks_request if command == "request" else cmd_hallmarks_force
+        )
+    hrevoke = hallmarks_sub.add_parser("revoke", help="withdraw a valid hallmark")
+    hrevoke.add_argument("hallmark_id")
+    hrevoke.add_argument("--reason", required=True)
+    hrevoke.set_defaults(func=cmd_hallmarks_revoke)
 
     # signing keys
     keys = sub.add_parser("keys", help="the keys hallmarks are signed with")

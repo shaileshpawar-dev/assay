@@ -514,6 +514,7 @@ class HallmarkStore:
         approved_by: str | None = None,
         expires_at: str | None = None,
         actor: str | None = None,
+        comment: str | None = None,
         conn: Connection | None = None,
     ) -> Hallmark:
         """Sign a draft and store it as valid, with its dependencies.
@@ -617,6 +618,7 @@ class HallmarkStore:
                     "decision": decision,
                     "key_id": key.key_id,
                     **({"reason": draft.reason} if draft.reason else {}),
+                    **({"comment": comment} if comment else {}),
                 },
                 state_before=(
                     {"status": HallmarkStatus.PENDING.value} if pending is not None else None

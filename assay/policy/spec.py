@@ -3,21 +3,25 @@
 A policy is YAML, validated here and recorded as an artifact of kind
 ``policy``: canonical JSON with every default filled in, versioned and
 digested like any other artifact, so a decision can name the exact rules it
-was made under. Three sections, the blueprint's thresholds, margins and
-approval rules:
+was made under. Five sections:
 
 ``thresholds``
     the absolute bar every candidate must clear;
 ``comparison``
     the margin by which a candidate must beat the production model;
 ``approval``
-    whether the gate runs, and what it requires besides metrics.
+    whether the gate runs, and what it requires besides metrics;
+``release``
+    what a route does when its hallmark goes stale, and how long a hallmark
+    lasts (Phase 2, docs/hallmarks.md);
+``prompts``
+    the evidence a prompt hallmark needs (Phase 2).
 
-In Phase 1 the approval gate reads one policy -- the newest version of the
-policy named ``default`` -- in place of the profile's ``approval:`` block (see
-:mod:`assay.policy.active`). Phase 2 resolves a policy per route and stage,
-and adds required evidence and staleness behaviour. Design:
-``docs/artifacts.md``.
+The gate reads one policy -- the newest version of the policy named
+``default`` -- in place of the profile's ``approval:`` block (see
+:mod:`assay.policy.active`). Policies registered before a section existed are
+read with its defaults; their digests do not change, since a digest covers
+the stored record. Design: ``docs/artifacts.md`` and ``docs/hallmarks.md``.
 """
 
 from __future__ import annotations
@@ -71,6 +75,27 @@ class ApprovalRules(BaseModel):
     require_manual_approval: bool = False
 
 
+class ReleaseRules(BaseModel):
+    """How hallmarks issued under the policy behave once issued."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    # What a route does when its hallmark goes stale: return to its previous
+    # valid hallmark, or refuse requests until a new one is promoted.
+    on_stale: Literal["fallback", "refuse"] = "fallback"
+    # A hallmark lapses this many days after it is issued; None: never.
+    max_age_days: int | None = Field(default=None, ge=1, le=3650)
+
+
+class PromptRules(BaseModel):
+    """What a prompt hallmark needs besides its structural checks."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    require_golden_set: bool = True
+    require_output_schema: bool = True
+
+
 class Policy(BaseModel):
     """One policy version's content."""
 
@@ -79,6 +104,8 @@ class Policy(BaseModel):
     thresholds: Thresholds = Field(default_factory=Thresholds)
     comparison: Comparison = Field(default_factory=Comparison)
     approval: ApprovalRules = Field(default_factory=ApprovalRules)
+    release: ReleaseRules = Field(default_factory=ReleaseRules)
+    prompts: PromptRules = Field(default_factory=PromptRules)
 
     def content(self) -> dict[str, Any]:
         """The content its digest covers: every field, defaults filled in."""

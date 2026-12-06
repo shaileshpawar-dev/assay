@@ -87,6 +87,7 @@ def clean_singletons(db):
     import assay.monitoring.inference_log as inference_log
     import assay.monitoring.service as monitoring_service
     import assay.registry.factory as registry_factory
+    import assay.release.decisions as decisions
     import assay.release.hallmarks as hallmarks
     import assay.retraining.trigger as retraining_trigger
     from assay.monitoring.metrics import reset_metrics
@@ -111,6 +112,7 @@ def clean_singletons(db):
         (audit_log, "_AUDIT"),
         (signing, "_KEYRING"),
         (hallmarks, "_STORE"),
+        (decisions, "_SERVICE"),
     ]
     for module, attribute in modules:
         setattr(module, attribute, None)

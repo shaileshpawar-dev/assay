@@ -19,7 +19,14 @@ from assay.core.config import CONFIG_DIR, ApprovalConfig
 from assay.core.digest import digest_json
 from assay.core.exceptions import ArtifactConflictError, ConfigurationError, PolicyError
 from assay.policy.active import GATE_POLICY, ActivePolicy, active_policy
-from assay.policy.spec import Policy, parse_policy, policy_from_yaml
+from assay.policy.spec import (
+    ApprovalRules,
+    Comparison,
+    Policy,
+    Thresholds,
+    parse_policy,
+    policy_from_yaml,
+)
 from assay.registry.artifacts import ArtifactKind, ArtifactRepository
 from assay.registry.kinds import register_artifact
 from assay.schemas.model import Metrics
@@ -98,12 +105,33 @@ def test_the_content_fills_in_every_default():
 
     assert content["thresholds"]["min_f1"] == 0.7
     assert content["thresholds"]["min_roc_auc"] == 0.70
-    assert set(content) == {"thresholds", "comparison", "approval"}
+    assert set(content) == {"thresholds", "comparison", "approval", "release", "prompts"}
     assert content["approval"] == {
         "gate_enabled": True,
         "require_clean_validation": True,
         "require_manual_approval": False,
     }
+    # Phase 2's sections (docs/hallmarks.md), with their defaults.
+    assert content["release"] == {"on_stale": "fallback", "max_age_days": None}
+    assert content["prompts"] == {"require_golden_set": True, "require_output_schema": True}
+
+
+def test_a_policy_registered_before_phase_2_keeps_its_digest(db, clean_singletons):
+    """Its record is read with the new sections' defaults; the digest covers
+    the stored record, so it does not change."""
+    from assay.registry.artifacts import ArtifactRepository
+
+    repo = ArtifactRepository(db)
+    old = {
+        "thresholds": Thresholds().model_dump(),
+        "comparison": Comparison().model_dump(),
+        "approval": ApprovalRules().model_dump(),
+    }
+    record, _ = repo.register("policy", GATE_POLICY, old)  # as Phase 1 stored it
+    active = active_policy(repository=repo)
+    assert active.reference.digest == record.digest
+    assert active.policy.release.on_stale == "fallback"
+    assert active.policy.prompts.require_golden_set is True
 
 
 @pytest.mark.parametrize(

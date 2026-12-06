@@ -119,8 +119,13 @@ def train_model(
     settings: Settings | None = None,
     tracker: ExperimentTracker | None = None,
     registry: ModelRegistry | None = None,
+    created_by: str | None = None,
 ) -> TrainingRunResult:
-    """Run the full training pipeline once and return its result."""
+    """Run the full training pipeline once and return its result.
+
+    ``created_by`` is who asked for the run: the version's author, whom
+    separation of duties keeps from approving its release (docs/hallmarks.md).
+    """
     settings = settings or get_settings()
     request = request or TrainingRequest()
     settings.paths.ensure()
@@ -210,6 +215,7 @@ def train_model(
                 commit=commit,
                 validation_passed=validation_report.passed,
                 signature=signature,
+                created_by=created_by,
             )
             result.duration_seconds = round(time.perf_counter() - started, 3)
             return result
@@ -232,6 +238,7 @@ def _train_within_run(
     commit: str,
     validation_passed: bool,
     signature: ModelSignature,
+    created_by: str | None = None,
 ) -> TrainingRunResult:
     # ---------------- 3. split --------------------------------------------- #
     with StageTimer(logger, "split_data"):
@@ -402,7 +409,11 @@ def _train_within_run(
                     "experiment": experiment_name,
                     "tuned": str(should_tune).lower(),
                     "threshold": f"{threshold:.4f}",
+                    # Kept with the version, so a later release decision
+                    # reads the validation result instead of assuming it.
+                    "validation": "passed" if validation_passed else "failed",
                 },
+                created_by=created_by,
                 signature=signature.model_dump(mode="json"),
                 description=(
                     f"{algorithm} trained on {dataset_version or 'unregistered data'} "

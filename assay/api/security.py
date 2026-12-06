@@ -73,6 +73,7 @@ READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 # trailing slash can make an approval look like an ordinary write.
 APPROVER_PATHS = (
     re.compile(r"/api/v1/models/[^/]+/versions/[^/]+/(approve|reject|stage)/?$"),
+    re.compile(r"/api/v1/hallmarks/[^/]+/(approve|reject|revoke)/?$"),
     re.compile(r"/api/v1/policies/?$"),
     re.compile(r"/api/v1/artifacts/policy/?$"),
 )

@@ -73,7 +73,7 @@ def check_dependencies(
     ]
     checks += [check_evidence(item, repository) for item in record.evidence]
     if record.upstream is not None:
-        checks.append(check_upstream(record.upstream, settings))
+        checks.append(check_upstream(record.upstream, settings, record.scope.route))
     if record.expires_at:
         checks.append(check_age(record.expires_at, now))
     return checks
@@ -222,12 +222,17 @@ def check_evidence(item: EvidenceRef, repository: ArtifactRepository) -> Depende
     return result(True, latest.digest)
 
 
-def check_upstream(upstream: Upstream, settings: Settings) -> DependencyCheck:
-    endpoints = getattr(getattr(settings, "invoke", None), "endpoints", None) or {}
-    configured = endpoints.get(upstream.endpoint)
-    model = getattr(configured, "model", None) if configured is not None else None
+def check_upstream(upstream: Upstream, settings: Settings, route: str) -> DependencyCheck:
+    """The route still calls the endpoint the hallmark names, and that endpoint
+    still names the model the hallmark names."""
+    resolved = settings.invoke.endpoint_for(route)
+    configured = settings.invoke.endpoints.get(upstream.endpoint)
+    model = configured.model if configured is not None else None
     if configured is None:
         detail = f"no endpoint {upstream.endpoint!r} is configured"
+    elif resolved is None or resolved[0] != upstream.endpoint:
+        now = repr(resolved[0]) if resolved is not None else "no endpoint"
+        detail = f"route {route!r} now calls {now}; the hallmark covers {upstream.endpoint!r}"
     elif model != upstream.model:
         detail = (
             f"endpoint {upstream.endpoint!r} now serves {model!r}; the hallmark covers "

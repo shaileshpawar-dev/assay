@@ -169,17 +169,37 @@ def test_the_expiry_is_checked_with_the_other_dependencies(store, repo, settings
     assert not _check(record, repo, settings)["age"].holds
 
 
-def _with_endpoint(model: str | None):
-    endpoints = {} if model is None else {"local": SimpleNamespace(model=model)}
-    return SimpleNamespace(invoke=SimpleNamespace(endpoints=endpoints))
+def _invoke(model: str | None, route_to: str | None = "local"):
+    from assay.core.config import InvokeConfig, InvokeEndpoint
+
+    endpoints = (
+        {}
+        if model is None
+        else {
+            "local": InvokeEndpoint(base_url="http://localhost:11434/v1", model=model),
+            "other": InvokeEndpoint(base_url="http://localhost:8001/v1", model=model),
+        }
+    )
+    routes = {} if route_to is None else {"support/summary": route_to}
+    return SimpleNamespace(invoke=InvokeConfig(endpoints=endpoints, routes=routes))
 
 
 def test_the_upstream_must_still_name_the_model_it_was_decided_on():
     upstream = Upstream(endpoint="local", model="llama3.2:3b")
-    assert check_upstream(upstream, _with_endpoint("llama3.2:3b")).holds
+    route = "support/summary"
+    assert check_upstream(upstream, _invoke("llama3.2:3b"), route).holds
 
-    swapped = check_upstream(upstream, _with_endpoint("llama3.1:8b"))
+    swapped = check_upstream(upstream, _invoke("llama3.1:8b"), route)
     assert not swapped.holds and "now serves 'llama3.1:8b'" in swapped.detail
 
-    gone = check_upstream(upstream, _with_endpoint(None))
+    gone = check_upstream(upstream, _invoke(None), route)
     assert not gone.holds and "no endpoint 'local'" in gone.detail
+
+
+def test_the_route_must_still_call_the_endpoint_it_was_decided_on():
+    upstream = Upstream(endpoint="local", model="llama3.2:3b")
+    moved = check_upstream(upstream, _invoke("llama3.2:3b", "other"), "support/summary")
+    assert not moved.holds and "now calls 'other'" in moved.detail
+
+    unrouted = check_upstream(upstream, _invoke("llama3.2:3b", None), "support/summary")
+    assert not unrouted.holds and "now calls no endpoint" in unrouted.detail

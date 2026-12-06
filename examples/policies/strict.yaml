@@ -3,9 +3,9 @@
 #   assay artifacts register policy strict examples/policies/strict.yaml
 # or POST it as YAML to /api/v1/policies (approver role).
 #
-# In Phase 1 the approval gate decides under the newest version of the policy
-# named "default" -- registering this one as "strict" gates nothing until Phase
-# 2 routes name it. To change the gate, start from the policy in force now:
+# Every release decision is made under the newest version of the policy named
+# "default" -- registering this one as "strict" gates nothing until policies
+# per route arrive. To change the gate, start from the policy in force now:
 #   assay policies show > default.yaml
 # edit it, and register it as "default". Omitted fields take their defaults,
 # and the record holds every field, so the digest says exactly what was meant.
@@ -29,3 +29,13 @@ approval:
   gate_enabled: true
   require_clean_validation: true
   require_manual_approval: true  # every promotion waits for POST .../approve
+
+# What a hallmark issued under this policy does later (docs/hallmarks.md).
+release:
+  on_stale: fallback             # or refuse: what a route does when its hallmark goes stale
+  max_age_days: 90               # a hallmark lapses 90 days after issue; null: never
+
+# What a prompt hallmark needs besides its structural checks.
+prompts:
+  require_golden_set: true
+  require_output_schema: true

@@ -431,6 +431,38 @@ class ReleaseConfig(BaseModel):
         return path if path.is_absolute() else Path(state_dir) / path
 
 
+class InvokeEndpoint(BaseModel):
+    """An OpenAI-compatible chat-completions endpoint: Ollama, vLLM, LiteLLM."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    base_url: str = Field(pattern=r"^https?://[^\s/]+(/[^\s]*)?$")
+    model: str = Field(min_length=1, max_length=200)
+    # For an endpoint that needs one; set with ASSAY_INVOKE__ENDPOINTS, never in YAML.
+    api_key: SecretStr | None = None
+    timeout_seconds: float = Field(default=60.0, gt=0, le=600)
+
+
+class InvokeConfig(BaseModel):
+    """Where prompt routes send their calls (Phase 2, docs/hallmarks.md, Invoke).
+
+    Endpoints come only from configuration, never from a request, so the API
+    cannot be pointed at an arbitrary URL.
+    """
+
+    endpoints: dict[str, InvokeEndpoint] = Field(default_factory=dict)
+    # The endpoint each prompt route calls; a route not listed calls the default.
+    routes: dict[str, str] = Field(default_factory=dict)
+    default_endpoint: str | None = None
+
+    def endpoint_for(self, route: str) -> tuple[str, InvokeEndpoint] | None:
+        """The endpoint a route calls, by name, or None when none is configured."""
+        name = self.routes.get(route, self.default_endpoint)
+        if name is None or name not in self.endpoints:
+            return None
+        return name, self.endpoints[name]
+
+
 class ServerConfig(BaseModel):
     host: str = "0.0.0.0"  # noqa: S104 - container binding, see docs/deployment.md
     port: int = 8000
@@ -511,6 +543,7 @@ class Settings(BaseSettings):
     tracking: TrackingConfig = Field(default_factory=TrackingConfig)
     security: SecurityConfig = Field(default_factory=SecurityConfig)
     release: ReleaseConfig = Field(default_factory=ReleaseConfig)
+    invoke: InvokeConfig = Field(default_factory=InvokeConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
 
     # --- secrets: env-only, never persisted ------------------------------- #
