@@ -9,6 +9,8 @@ transport answering the way the stub server does.
 from __future__ import annotations
 
 import json
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
@@ -25,11 +27,12 @@ from assay.core.exceptions import (
 )
 from assay.golden.sets import load_manifest
 from assay.llmops.prompts.spec import RenderedPrompt, parse_prompt
-from assay.llmops.stub_upstream import reply
+from assay.llmops.stub_upstream import events, reply
 from assay.registry.artifacts import ArtifactRepository
 from assay.registry.kinds import register_artifact
 from assay.release.decisions import HallmarkRequest, get_decision_service
 from assay.release.invoke import (
+    HALLMARK_HEADER,
     InvokeService,
     _usage,
     checked_output,
@@ -421,6 +424,185 @@ def test_a_shadow_that_cannot_answer_changes_nothing_for_the_caller(
     _promote(staging_two, strategy="shadow")
     [failed] = invoker.mirror(ROUTE, [staging_two.id], TICKET, request_id="r")
     assert (failed["status"], failed["code"]) == ("failed", "upstream_failed")
+
+
+# --------------------------------------------------------------------------- #
+# Streaming and the time to first token (docs/gateway.md, Usage per hallmark)
+# --------------------------------------------------------------------------- #
+DONE = b"data: [DONE]\n\n"
+
+
+def _sse(request: httpx.Request, *, usage: bool = True) -> httpx.Response:
+    """The stub's answer to ``request``, streamed as server-sent events."""
+    _, body = reply(json.loads(request.content))
+    return httpx.Response(
+        200,
+        headers={"Content-Type": "text/event-stream"},
+        content=b"".join(events(body, include_usage=usage)),
+    )
+
+
+def _events(*chunks: bytes) -> Callable[[httpx.Request], httpx.Response]:
+    return lambda request: httpx.Response(
+        200, headers={"Content-Type": "text/event-stream"}, content=b"".join(chunks)
+    )
+
+
+def test_a_streamed_answer_is_assembled_and_its_first_token_timed(
+    released, invoker, upstream, db
+):
+    first, _ = released
+    _promote(first)
+    upstream.answer = _sse
+
+    result = invoker.invoke(ROUTE, TICKET, key="k", request_id="r")
+
+    sent = upstream.payload()
+    assert (sent["stream"], sent["stream_options"]) == (True, {"include_usage": True})
+    # The endpoint is told which hallmark calls: its logs, and the stub's
+    # faults, can tell one hallmark's calls from another's.
+    assert upstream.requests[-1].headers[HALLMARK_HEADER] == first.id
+    assert result.valid is True and "Safari 17" in result.output["summary"]
+    # The endpoint's own count, from the stream's last chunk.
+    assert result.reply.usage.estimated is False
+    assert result.reply.ttft_ms is not None
+    assert 0 <= result.reply.ttft_ms <= result.reply.latency_ms
+    assert result.view()["ttft_ms"] == result.reply.ttft_ms
+    [trace] = _traces(db)
+    assert trace["ttft_ms"] == result.reply.ttft_ms
+
+
+def test_a_stream_without_usage_has_its_tokens_estimated_and_marked(
+    released, invoker, upstream
+):
+    first, _ = released
+    _promote(first)
+    upstream.answer = lambda request: _sse(request, usage=False)
+
+    result = invoker.invoke(ROUTE, TICKET, key="k", request_id="r")
+
+    assert result.valid is True
+    assert result.reply.usage.estimated is True
+
+
+def test_an_answer_in_one_piece_is_read_and_no_first_token_is_guessed(
+    released, invoker, upstream, db
+):
+    first, _ = released
+    _promote(first)  # the mock answers whole, though asked to stream
+
+    result = invoker.invoke(ROUTE, TICKET, key="k", request_id="r")
+
+    assert upstream.payload()["stream"] is True
+    assert result.valid is True and result.reply.usage.estimated is False
+    assert result.reply.ttft_ms is None
+    assert _traces(db)[0]["ttft_ms"] is None
+
+
+def test_an_endpoint_set_not_to_stream_is_not_asked_to(
+    released, invoker, upstream, settings, monkeypatch
+):
+    first, _ = released
+    _promote(first)
+    monkeypatch.setattr(settings.invoke.endpoints["stub"], "stream", False)
+
+    result = invoker.invoke(ROUTE, TICKET, key="k", request_id="r")
+
+    assert {"stream", "stream_options"}.isdisjoint(upstream.payload())
+    assert result.valid is True and result.reply.ttft_ms is None
+
+
+@pytest.mark.parametrize(
+    ("chunks", "message"),
+    [
+        # Content, then the connection closes: no finish reason, no [DONE].
+        (
+            (b'data: {"choices": [{"index": 0, "delta": {"content": "{\\"summ"}}]}\n\n',),
+            "ended its stream before the answer was complete",
+        ),
+        ((b"data: not json\n\n", DONE), "not a JSON object"),
+        ((b'data: {"error": {"message": "overloaded"}}\n\n', DONE), "failed mid-stream"),
+        ((b'data: {"object": "error", "message": "overloaded"}\n\n',), "failed mid-stream"),
+    ],
+)
+def test_a_stream_cut_short_or_broken_is_an_upstream_failure(
+    released, invoker, upstream, db, chunks, message
+):
+    first, _ = released
+    _promote(first)
+    upstream.answer = _events(*chunks)
+
+    with pytest.raises(UpstreamError, match=message):
+        invoker.invoke(ROUTE, TICKET, key="k", request_id="r")
+
+    [trace] = _traces(db)
+    assert (trace["status"], trace["error_code"], trace["ttft_ms"]) == (
+        "error",
+        "upstream_failed",
+        None,
+    )
+
+
+def test_the_timeout_bounds_the_whole_streamed_answer(
+    released, invoker, upstream, settings, monkeypatch
+):
+    first, _ = released
+    _promote(first)
+    monkeypatch.setattr(settings.invoke.endpoints["stub"], "timeout_seconds", 0.2)
+
+    def trickle(request: httpx.Request) -> httpx.Response:
+        _, body = reply(json.loads(request.content))
+
+        def chunks():
+            for event in events(body, include_usage=True):
+                time.sleep(0.06)  # each read is quick; the whole answer is not
+                yield event
+
+        return httpx.Response(
+            200, headers={"Content-Type": "text/event-stream"}, content=chunks()
+        )
+
+    upstream.answer = trickle
+    with pytest.raises(UpstreamError, match=r"did not finish its answer within 0\.2s"):
+        invoker.invoke(ROUTE, TICKET, key="k", request_id="r")
+
+
+def test_every_call_shares_one_http_client(released, invoker, upstream, monkeypatch):
+    """Making a client loads TLS settings, hundreds of milliseconds on Windows:
+    a client per call slowed every call and counted the setup as latency."""
+    first, _ = released
+    _promote(first)
+    made = []
+    real = httpx.Client
+
+    def counted(*args, **kwargs):
+        made.append(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", counted)
+    for key in ("a", "b", "c"):
+        invoker.invoke(ROUTE, TICKET, key=key, request_id=key)
+
+    assert len(made) == 1 and made[0]["follow_redirects"] is False
+    assert len(upstream.requests) == 3
+    invoker.close()
+    invoker.invoke(ROUTE, TICKET, key="d", request_id="d")  # a closed service opens a new one
+    assert len(made) == 2
+
+
+def test_a_shadow_names_its_own_hallmark_to_the_endpoint(
+    released, invoker, upstream, repo, decisions
+):
+    first, _ = released
+    staging = _hallmark(
+        decisions, _prompt(repo, parameters={"max_tokens": 80}).version, "staging"
+    )
+    _promote(first)
+    _promote(staging, strategy="shadow")
+
+    invoker.mirror(ROUTE, [staging.id], TICKET, request_id="r")
+
+    assert upstream.requests[-1].headers[HALLMARK_HEADER] == staging.id
 
 
 # --------------------------------------------------------------------------- #

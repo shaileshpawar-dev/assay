@@ -443,7 +443,13 @@ class InvokeEndpoint(BaseModel):
     model: str = Field(min_length=1, max_length=200)
     # For an endpoint that needs one; set with ASSAY_INVOKE__ENDPOINTS, never in YAML.
     api_key: SecretStr | None = None
+    # The longest a whole answer may take, streamed or not.
     timeout_seconds: float = Field(default=60.0, gt=0, le=600)
+    # Ask for the answer as a stream, to time its first token (Phase 3,
+    # docs/gateway.md). Set false for an endpoint that cannot stream; its
+    # calls then record no time to first token. Not part of what a hallmark
+    # binds: it changes how an answer arrives, not which model gives it.
+    stream: bool = True
 
 
 class InvokeConfig(BaseModel):

@@ -366,7 +366,9 @@ function invokeResult(body){
     ${(body.problems || []).length ? `<div class="note bad" style="margin-top:8px">${body.problems.map(esc).join("<br>")}</div>` : ""}
     <pre class="jsonview" style="margin-top:8px">${esc(out)}</pre>
     <p class="dim" style="font-size:12px;margin:6px 0 0">${esc(String(body.usage.total_tokens))} tokens${body.usage.estimated ? " (estimated)" : ""}
-      · ${esc(Number(body.latency_ms).toFixed(1))} ms · trace <span class="mono">${esc(body.trace_id || "—")}</span>
+      · ${esc(Number(body.latency_ms).toFixed(1))} ms${body.ttft_ms != null
+        ? `, first token at ${esc(Number(body.ttft_ms).toFixed(1))} ms` : ""}
+      · trace <span class="mono">${esc(body.trace_id || "—")}</span>
       ${(body.shadows || []).length ? ` · mirrored to ${body.shadows.length} shadow(s)` : ""}</p>`;
 }
 

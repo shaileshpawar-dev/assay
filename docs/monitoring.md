@@ -171,6 +171,7 @@ assay_retraining_events_total{trigger,status,decision}
 assay_approval_decisions_total{model_name,decision}
 assay_llm_tokens_total{provider,model,direction}
 assay_llm_cost_usd_total{provider,model}
+assay_llm_time_to_first_token_seconds{provider,model}       # streamed calls only
 assay_llm_safety_findings_total{check,severity}
 ```
 

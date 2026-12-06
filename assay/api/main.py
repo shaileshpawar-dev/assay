@@ -111,6 +111,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
 
     runner.stop()
+    from assay.release.invoke import set_invoke_service
+
+    set_invoke_service(None)  # closes the upstream connections
     if settings.monitoring.metrics_enabled:
         from assay.monitoring.resource_monitor import get_resource_monitor
 

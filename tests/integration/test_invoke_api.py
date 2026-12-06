@@ -368,3 +368,41 @@ def test_the_cli_prints_usage_per_hallmark_and_per_route(client, stub, capsys):
     assert main(["routes", "usage", ROUTE]) == 0
     printed = capsys.readouterr().out
     assert f"current   {first}  calls 1" in printed
+
+
+def test_a_streamed_call_records_its_first_token_and_usage_reports_it(client, stub):
+    """The stub streams; invoke times the first chunk and assembles the rest."""
+    first = _release(client)
+    _promote(client, first)
+    stub.inject(hallmark=first, delay_ms=120, chunk_delay_ms=20)
+
+    for i in range(2):
+        answered = _invoke(client, key=f"customer-{i}")
+        assert answered.status_code == 200, answered.text
+        body = answered.json()
+        assert body["valid"] is True and body["output"]["priority"] == "p3"
+        assert body["usage"]["estimated"] is False  # the stream's usage chunk
+        assert body["ttft_ms"] >= 110
+        # Five more chunks followed the first, 20 ms apart.
+        assert body["latency_ms"] >= body["ttft_ms"] + 80
+    _, sent = stub.calls[-1]
+    assert (sent["stream"], sent["stream_options"]) == (True, {"include_usage": True})
+
+    usage = client.get(f"/api/v1/hallmarks/{first}/usage?window=1h").json()
+    assert usage["ttft_p50_ms"] >= 110
+    assert usage["ttft_p95_ms"] >= usage["ttft_p50_ms"]
+
+
+def test_injected_errors_show_in_the_hallmarks_error_rate(client, stub):
+    """A fault on one hallmark breaks its calls, and only its calls."""
+    first = _release(client)
+    _promote(client, first)
+    stub.inject(hallmark=first, error_rate=0.5)
+
+    answers = [_invoke(client, key=f"customer-{i}") for i in range(6)]
+
+    # Every second call fails, deterministically.
+    assert [a.status_code for a in answers] == [200, 502, 200, 502, 200, 502]
+    assert answers[1].json()["error"]["code"] == "upstream_failed"
+    usage = client.get(f"/api/v1/hallmarks/{first}/usage?window=1h").json()
+    assert (usage["calls"], usage["errors"], usage["error_rate"]) == (6, 3, 0.5)

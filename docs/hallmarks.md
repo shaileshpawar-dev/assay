@@ -421,7 +421,8 @@ For local runs and tests, `python -m assay.llmops.stub_upstream --port 18089`
 serves a stub of the endpoint -- it is not a language model. It answers the
 example prompt's schema with a summary cut from the request, echoes plain
 text for the model name `stub-text`, and fails with HTTP 500 for `stub-error`.
-The test profile points its `stub` endpoint at it.
+The test profile points its `stub` endpoint at it. Since Phase 3 it also
+streams, and injects faults on purpose ([gateway.md](gateway.md#usage-per-hallmark)).
 
 ## Audit chain (I10)
 

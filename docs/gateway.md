@@ -127,8 +127,35 @@ id, so a trace can be matched with LiteLLM's spend log.
 `stream_options.include_usage` for the token counts) and records the time to
 the first content chunk, then assembles the whole answer before the output
 check. The caller still gets one answer; streaming to the caller is not in
-this phase. An upstream that does not stream is called without it, and TTFT
-is then not recorded rather than guessed.
+this phase. An upstream that does not stream is set `stream: false` in
+`invoke.endpoints` and called without it, and TTFT is then not recorded
+rather than guessed; so is an upstream that answers in one piece although
+asked to stream. The setting is not part of what a hallmark binds: it
+changes how an answer arrives, not which model gives it.
+
+- An answer is complete only once the stream says so, with a finish reason
+  or `[DONE]`. A stream cut short, an event that is not JSON, or an error
+  sent mid-stream is `upstream_failed`, never half an answer.
+- The endpoint's `timeout_seconds` bounds the whole answer, not only each
+  read, so a stream that trickles cannot hold a call open.
+- Usage comes from the stream's usage chunk. Without one, the tokens are
+  estimated and marked `estimated`, as in Phase 2.
+- TTFT is also exported as `assay_llm_time_to_first_token_seconds`.
+
+Every call names its hallmark to the upstream in an `X-Assay-Hallmark`
+header, so the upstream's own logs can tell one hallmark's calls from
+another's.
+
+**The stub upstream** (`python -m assay.llmops.stub_upstream`) streams the
+way OpenAI-compatible servers do, and injects faults into the calls it
+matches, by hallmark (the header) or by text in the messages: errors at a set
+rate, deterministically (0.5 fails every second call), a delay before the
+answer or between chunks, token counts scaled up (so cost rises), or an
+answer that misses the output schema. Tests set them in-process
+(`stub.inject(...)`); a running stub takes them over HTTP:
+`PUT /stub/faults` with a list, `GET` to list them, `DELETE` to clear them.
+This is how a canary is made to breach its SLOs on purpose. The stub is not
+a language model.
 
 ## The release controller
 
@@ -156,9 +183,10 @@ one before it `previous`. A cancelled job leaves the route as the last step
 left it, and says so. One controller moves a route at a time.
 
 An **injected breach** is how the gate is tested: the stub upstream can fail
-a share of calls, slow them, or inflate their token counts, for calls whose
-prompt carries a marker. Only the canary's edited prompt carries it, so only
-the canary breaks.
+a share of calls, slow them, inflate their token counts, or break their
+output, for the calls of one hallmark (named in the `X-Assay-Hallmark`
+header) or of a prompt whose text carries a marker. Only the canary's calls
+match, so only the canary breaks.
 
 ## Policy: SLOs, budgets and guardrails
 

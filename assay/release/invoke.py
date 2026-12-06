@@ -11,7 +11,9 @@ A caller names a route, never a prompt version. Each call:
    model it names, and that the prompt version's record still bears the
    hallmark's digest -- so what is rendered is what was decided on;
 4. renders the version in the sandbox with the caller's variables;
-5. calls the endpoint with the version's generation parameters;
+5. calls the endpoint with the version's generation parameters -- streamed,
+   where the endpoint streams, to time the first token (Phase 3,
+   docs/gateway.md) -- and assembles the whole answer;
 6. checks the output against the version's output schema, and says whether it
    holds rather than hiding an answer that does not;
 7. records a trace naming the hallmark, the route and the digest.
@@ -24,6 +26,8 @@ changes nothing for the caller.
 from __future__ import annotations
 
 import hashlib
+import json
+import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -62,6 +66,9 @@ logger = get_logger(__name__)
 
 # The provider name traces carry for an invoked route.
 PROVIDER = "openai_compatible"
+# The header naming the calling hallmark to the endpoint, so its logs -- and
+# the stub upstream's injected faults -- can tell one hallmark's calls apart.
+HALLMARK_HEADER = "X-Assay-Hallmark"
 # Hex digits of the hash that place a key on the split: 60 bits.
 _HASH_DIGITS = 15
 _SCALE = float(16**_HASH_DIGITS)
@@ -160,6 +167,8 @@ class Reply:
     usage: TokenUsage
     model: str
     latency_ms: float
+    # Time to the first content chunk, when the answer was streamed.
+    ttft_ms: float | None = None
 
 
 @dataclass
@@ -187,6 +196,7 @@ class Invocation:
             "problems": self.problems,
             "usage": self.reply.usage.model_dump(),
             "latency_ms": self.reply.latency_ms,
+            "ttft_ms": self.reply.ttft_ms,
             "cost_usd": self.cost_usd,
             "trace_id": self.trace_id,
             "shadows": list(self.shadows),
@@ -224,6 +234,24 @@ class InvokeService:
         self._repository = repository
         # For tests: an httpx transport in place of the network.
         self._transport = transport
+        self._http: httpx.Client | None = None
+        self._http_lock = threading.Lock()
+
+    def http(self) -> httpx.Client:
+        """The one HTTP client every call shares. Making a client loads TLS
+        settings and certificates -- hundreds of milliseconds -- so a client
+        per call would slow every call and count the setup as its latency."""
+        with self._http_lock:
+            if self._http is None:
+                # Redirects are not followed: the endpoint is the configured URL.
+                self._http = httpx.Client(transport=self._transport, follow_redirects=False)
+            return self._http
+
+    def close(self) -> None:
+        with self._http_lock:
+            if self._http is not None:
+                self._http.close()
+                self._http = None
 
     @property
     def settings(self) -> Settings:
@@ -343,28 +371,56 @@ class InvokeService:
         endpoint: InvokeEndpoint,
         rendered: RenderedPrompt,
         parameters: GenerationParameters,
+        *,
+        hallmark_id: str | None = None,
     ) -> Reply:
-        """One chat completion; no retries, so a caller's retry is the only one."""
+        """One chat completion; no retries, so a caller's retry is the only one.
+
+        Where the endpoint streams (``stream``, on by default) the answer is
+        asked for as a stream, with its usage, and the time to its first
+        content chunk is recorded; the whole answer is assembled before the
+        output check, so the caller still gets one answer. An endpoint that
+        answers in one piece anyway is read as such, and no TTFT is recorded
+        rather than one guessed.
+        """
         messages = []
         if rendered.system is not None:
             messages.append({"role": "system", "content": rendered.system})
         messages.append({"role": "user", "content": rendered.prompt})
-        payload = {
+        payload: dict[str, Any] = {
             "model": endpoint.model,
             "messages": messages,
             **parameters.model_dump(exclude_none=True),
         }
+        if endpoint.stream:
+            payload["stream"] = True
+            payload["stream_options"] = {"include_usage": True}
         headers = {"Content-Type": "application/json"}
+        if hallmark_id is not None:
+            headers[HALLMARK_HEADER] = hallmark_id
         if endpoint.api_key is not None:
             headers["Authorization"] = f"Bearer {endpoint.api_key.get_secret_value()}"
         url = endpoint.base_url.rstrip("/") + "/chat/completions"
-        started = time.perf_counter()
+        client = self.http()
+        started = time.perf_counter()  # from the request, not the client's setup
         try:
-            # Redirects are not followed: the endpoint is the configured URL.
-            with httpx.Client(
-                transport=self._transport, timeout=endpoint.timeout_seconds
-            ) as client:
-                response = client.post(url, json=payload, headers=headers)
+            with client.stream(
+                "POST", url, json=payload, headers=headers, timeout=endpoint.timeout_seconds
+            ) as response:
+                if response.status_code >= 400:
+                    raise UpstreamError(
+                        f"endpoint {name!r} answered HTTP {response.status_code}",
+                        endpoint=name,
+                        status=response.status_code,
+                    )
+                content_type = response.headers.get("content-type", "")
+                if content_type.startswith("text/event-stream"):
+                    text, usage, ttft_ms = _streamed(
+                        name, response, started, endpoint.timeout_seconds
+                    )
+                else:
+                    text, usage = _answer(name, response.read())
+                    ttft_ms = None
         except httpx.TimeoutException:
             raise UpstreamError(
                 f"endpoint {name!r} did not answer within {endpoint.timeout_seconds:g}s",
@@ -377,23 +433,13 @@ class InvokeService:
                 endpoint=name,
             ) from None
         latency_ms = (time.perf_counter() - started) * 1000.0
-        if response.status_code >= 400:
-            raise UpstreamError(
-                f"endpoint {name!r} answered HTTP {response.status_code}",
-                endpoint=name,
-                status=response.status_code,
-            )
-        try:
-            body = response.json()
-            text = body["choices"][0]["message"]["content"]
-        except (ValueError, KeyError, IndexError, TypeError):
-            text = None
-        if not isinstance(text, str):
-            raise UpstreamError(
-                f"endpoint {name!r} did not answer in the chat-completions format",
-                endpoint=name,
-            )
-        return Reply(text, _usage(body, rendered, text), endpoint.model, round(latency_ms, 3))
+        return Reply(
+            text,
+            _usage({"usage": usage}, rendered, text),
+            endpoint.model,
+            round(latency_ms, 3),
+            round(ttft_ms, 3) if ttft_ms is not None else None,
+        )
 
     # -- invoking ----------------------------------------------------------- #
     def invoke(
@@ -405,7 +451,11 @@ class InvokeService:
         rendered = render(target.spec, variables)
         try:
             reply = self.call(
-                target.endpoint_name, target.endpoint, rendered, target.spec.parameters
+                target.endpoint_name,
+                target.endpoint,
+                rendered,
+                target.spec.parameters,
+                hallmark_id=target.record.id,
             )
         except UpstreamError as exc:
             self._trace(
@@ -488,7 +538,11 @@ class InvokeService:
                 continue
             try:
                 reply = self.call(
-                    target.endpoint_name, target.endpoint, rendered, target.spec.parameters
+                    target.endpoint_name,
+                    target.endpoint,
+                    rendered,
+                    target.spec.parameters,
+                    hallmark_id=target.record.id,
                 )
             except UpstreamError as exc:
                 self._trace(
@@ -584,6 +638,7 @@ class InvokeService:
                 route=target.record.scope.route,
                 variant=variant,
                 output_valid=_valid_flag((extra or {}).get("valid")),
+                ttft_ms=reply.ttft_ms if reply is not None else None,
             )
         except Exception:  # pragma: no cover - TraceStore already guards its write
             logger.exception("invoke.trace_failed", extra={"request_id": request_id})
@@ -622,9 +677,87 @@ def _count(
             cost_usd=cost,
             latency_seconds=(reply.latency_ms / 1000.0) if reply is not None else 0.0,
             outcome=outcome,
+            ttft_seconds=(
+                reply.ttft_ms / 1000.0
+                if reply is not None and reply.ttft_ms is not None
+                else None
+            ),
         )
     except Exception:  # pragma: no cover - metrics never fail a call
         logger.exception("invoke.metrics_failed")
+
+
+def _answer(name: str, raw: bytes) -> tuple[str, Any]:
+    """The text and usage block of an answer that came in one piece."""
+    try:
+        body = json.loads(raw)
+        text = body["choices"][0]["message"]["content"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        text = None
+    if not isinstance(text, str):
+        raise UpstreamError(
+            f"endpoint {name!r} did not answer in the chat-completions format", endpoint=name
+        )
+    return text, body.get("usage")
+
+
+def _streamed(
+    name: str, response: httpx.Response, started: float, timeout: float
+) -> tuple[str, Any, float | None]:
+    """The text, usage block and time to first token of a streamed answer.
+
+    The text is the first choice's content deltas, in order; the usage comes
+    from the chunk that carries it, when the endpoint sends one. An answer is
+    complete only once the endpoint says so -- a finish reason, or
+    ``[DONE]`` -- so a stream cut short is a failure, never half an answer.
+    The timeout bounds the whole answer, not only each read.
+    """
+    pieces: list[str] = []
+    usage: Any = None
+    ttft_ms: float | None = None
+    finished = False
+    for line in response.iter_lines():
+        if time.perf_counter() - started > timeout:
+            raise UpstreamError(
+                f"endpoint {name!r} did not finish its answer within {timeout:g}s",
+                endpoint=name,
+            )
+        if not line.startswith("data:"):
+            continue  # blank separators, comments, event names
+        data = line[5:].strip()
+        if data == "[DONE]":
+            finished = True
+            break
+        try:
+            chunk = json.loads(data)
+        except ValueError:
+            chunk = None
+        if not isinstance(chunk, dict):
+            raise UpstreamError(
+                f"endpoint {name!r} sent a stream event that is not a JSON object",
+                endpoint=name,
+            )
+        if chunk.get("error") is not None or chunk.get("object") == "error":
+            raise UpstreamError(f"endpoint {name!r} failed mid-stream", endpoint=name)
+        if isinstance(chunk.get("usage"), dict):
+            usage = chunk["usage"]
+        for choice in chunk.get("choices") or []:
+            if not isinstance(choice, dict) or choice.get("index", 0) != 0:
+                continue
+            delta = choice.get("delta")
+            content = delta.get("content") if isinstance(delta, dict) else None
+            if isinstance(content, str) and content:
+                if ttft_ms is None:
+                    ttft_ms = (time.perf_counter() - started) * 1000.0
+                pieces.append(content)
+            if choice.get("finish_reason"):
+                finished = True
+    if not finished:
+        raise UpstreamError(
+            f"endpoint {name!r} ended its stream before the answer was complete",
+            endpoint=name,
+        )
+    return "".join(pieces), usage, ttft_ms
 
 
 def _usage(body: Any, rendered: RenderedPrompt, text: str) -> TokenUsage:
@@ -663,5 +796,8 @@ def get_invoke_service() -> InvokeService:
 
 
 def set_invoke_service(service: InvokeService | None) -> None:
+    """Replace the service; the one it replaces closes its connections."""
     global _SERVICE
+    if _SERVICE is not None and _SERVICE is not service:
+        _SERVICE.close()
     _SERVICE = service
