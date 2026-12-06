@@ -14,6 +14,7 @@ import pytest
 
 from assay.core.audit_chain import AUDIT_CHAIN_SQL
 from assay.core.db import PORTABLE_SCHEMA_STATEMENTS, POST_MIGRATION_STATEMENTS
+from assay.gateway.budgets import BUDGET_SQL
 from assay.llmops.token_tracking import BACKFILL_SELECT_SQL, BACKFILL_UPDATE_SQL
 from assay.registry.artifacts import REPOSITORY_SQL
 from assay.release.hallmarks import _FILTERS, HALLMARK_SQL, list_sql
@@ -43,6 +44,7 @@ STATEMENTS = [
     *HALLMARK_SQL,
     *ROUTE_SQL,
     *USAGE_SQL,
+    *BUDGET_SQL,
     BACKFILL_SELECT_SQL,
     BACKFILL_UPDATE_SQL,
     # The hallmark listing with every filter, and with none.

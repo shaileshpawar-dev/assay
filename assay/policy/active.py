@@ -26,6 +26,14 @@ from assay.schemas.evaluation import PolicyReference
 GATE_POLICY = "default"
 
 
+def decision_digest(policy: Policy) -> str:
+    """The digest of the rules a release decision is held to: the policy's
+    content without its ``gateway`` section (docs/gateway.md, Policy). For a
+    policy whose gateway section holds its defaults -- every policy derived
+    from a profile's thresholds -- it is the policy's own digest."""
+    return digest_json(ArtifactKind.POLICY.value, policy.decision_content())
+
+
 @dataclass(frozen=True)
 class ActivePolicy:
     """A policy together with the reference a decision records for it."""
@@ -36,6 +44,10 @@ class ActivePolicy:
     @property
     def config(self) -> ApprovalConfig:
         return self.policy.approval_config()
+
+    @property
+    def decision_digest(self) -> str:
+        return decision_digest(self.policy)
 
     def thresholds(self) -> dict[str, Any]:
         """The gate's thresholds as the console and decision records show them."""

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
@@ -34,15 +35,19 @@ def twin(registry, name, version):
 
 
 class Upstream:
-    """An OpenAI-compatible endpoint, answering the way the stub server does."""
+    """An OpenAI-compatible endpoint, answering the way the stub server does
+    unless ``answer`` says otherwise."""
 
     def __init__(self) -> None:
         self.requests: list[httpx.Request] = []
+        self.answer: Callable[[httpx.Request], httpx.Response] | None = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         from assay.llmops.stub_upstream import reply
 
         self.requests.append(request)
+        if self.answer is not None:
+            return self.answer(request)
         status, body = reply(json.loads(request.content))
         return httpx.Response(status, json=body)
 

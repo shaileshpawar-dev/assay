@@ -8,11 +8,16 @@ checks that this module and the table in the design agree.
 
 from __future__ import annotations
 
+import json
+
+import httpx
 import joblib
 import pytest
 
 from assay.core.exceptions import (
     ApproverIsAuthorError,
+    BudgetExceededError,
+    GuardrailBlockedError,
     HallmarkRefusedError,
     HallmarkStaleError,
     ModelFileMismatchError,
@@ -404,3 +409,104 @@ def test_b16_a_hallmark_record_edited_to_cover_another_artifact_fails(prompt_rou
     with pytest.raises(NoValidHallmarkError):
         prompt_route.invoker.invoke(PROMPT_ROUTE, TICKET, key="k", request_id="r")
     assert prompt_route.upstream.requests == []
+
+
+# --------------------------------------------------------------------------- #
+# B19 and B21: the gateway's rules on every call (Phase 3, docs/gateway.md)
+# --------------------------------------------------------------------------- #
+# Assembled at run time: no file holds a string a secret scanner would flag.
+AWS_KEY = "AKIA" + "Q7" * 8
+CARD = "4111 1111 1111 1111"  # the well-known test Visa number
+
+
+def _gateway(repo, **gateway):
+    """Register ``default``: the decision rules in force, with this gateway
+    section -- so it governs calls and re-decides nothing."""
+    from assay.policy.active import GATE_POLICY, active_policy
+    from assay.registry.kinds import register_artifact
+
+    rules = active_policy(repository=repo).policy.decision_content()
+    record, _ = register_artifact(
+        repo, "policy", GATE_POLICY, {**rules, "gateway": gateway}, author="carol"
+    )
+    return record
+
+
+def test_b19_a_route_past_its_budget_is_refused_until_the_period_resets(
+    prompt_route, settings, monkeypatch
+):
+    from datetime import timedelta
+
+    from assay.core.utils import utcnow
+
+    monkeypatch.setitem(
+        settings.llm.pricing, "stub-model", {"input": 1000.0, "output": 1000.0}
+    )
+    _gateway(prompt_route.repo, budget={"max_usd": 0.01, "period": "day"})
+    invoke = prompt_route.invoker.invoke
+    invoke(PROMPT_ROUTE, TICKET, key="first", request_id="r0")
+
+    # No split key, caller or retry gets past it: the budget is the route's.
+    for attempt in range(3):
+        with pytest.raises(BudgetExceededError):
+            invoke(PROMPT_ROUTE, TICKET, key=f"caller-{attempt}", request_id=f"r{attempt + 1}")
+    assert len(prompt_route.upstream.requests) == 1
+
+    # Once the period has turned, the route has its budget again.
+    yesterday = (utcnow() - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    prompt_route.repo.db.execute("UPDATE llm_traces SET created_at = ?", (yesterday,))
+    invoke(PROMPT_ROUTE, TICKET, key="tomorrow", request_id="r9")
+    assert len(prompt_route.upstream.requests) == 2
+
+
+def test_b21_a_secret_in_a_call_is_blocked_before_it_is_sent_and_never_stored(prompt_route):
+    _gateway(
+        prompt_route.repo,
+        guardrails={
+            "patterns": [
+                {
+                    "name": "aws_access_key",
+                    "action": "block",
+                    "applies_to": ["input", "output"],
+                },
+                {"name": "visa", "action": "mask", "applies_to": ["input", "output"]},
+            ]
+        },
+    )
+    invoke = prompt_route.invoker.invoke
+
+    # A secret in the variables: refused before anything is sent.
+    with pytest.raises(GuardrailBlockedError) as caught:
+        invoke(
+            PROMPT_ROUTE, {"ticket_text": f"deploy with {AWS_KEY}"}, key="k", request_id="r1"
+        )
+    assert AWS_KEY not in json.dumps(caught.value.to_dict())
+    assert prompt_route.upstream.requests == []
+
+    # A card number: masked before it is sent.
+    invoke(
+        PROMPT_ROUTE,
+        {"ticket_text": f"card {CARD} was charged twice"},
+        key="k",
+        request_id="r2",
+    )
+    [sent] = prompt_route.upstream.requests
+    assert "[VISA_REDACTED]" in sent.content.decode() and CARD not in sent.content.decode()
+
+    # A secret in the answer: blocked before the caller sees it.
+    prompt_route.upstream.answer = lambda request: httpx.Response(
+        200,
+        json={
+            "choices": [
+                {"message": {"content": json.dumps({"summary": AWS_KEY, "priority": "p1"})}}
+            ]
+        },
+    )
+    with pytest.raises(GuardrailBlockedError) as answered:
+        invoke(PROMPT_ROUTE, TICKET, key="k", request_id="r3")
+    assert answered.value.details["side"] == "output"
+
+    stored = json.dumps(
+        [dict(row) for row in prompt_route.repo.db.query("SELECT * FROM llm_traces")]
+    )
+    assert AWS_KEY not in stored and CARD not in stored

@@ -2,9 +2,10 @@
 
 Every call through a prompt route is traced with the hallmark it served under
 (Phase 2). Usage is those traces for one hallmark over a window: how many
-calls there were, how many failed or broke the output schema, what they cost
-in total and per 1,000 calls, and how long they took. Shadow calls are
-counted apart, because they answered nobody.
+calls there were, how many failed or broke the output schema, how many the
+policy's guardrails blocked or masked, what they cost in total and per 1,000
+calls, and how long they took. Shadow calls are counted apart, because they
+answered nobody.
 """
 
 from __future__ import annotations
@@ -29,9 +30,13 @@ _UNITS = {"m": "minutes", "h": "hours", "d": "days"}
 # before Phase 2 have no variant. Percentiles are by nearest rank, one ordered
 # row at a time: portable SQL, and the (hallmark_id, created_at) index narrows
 # the scan to the window.
+# A call the guardrails blocked is neither an error nor an answer: it is
+# counted apart, as is one they masked part of.
 USAGE_TOTALS_SQL = (
     "SELECT COUNT(*) AS calls, "
-    "COALESCE(SUM(CASE WHEN status = 'ok' THEN 0 ELSE 1 END), 0) AS errors, "
+    "COALESCE(SUM(CASE WHEN status IN ('ok', 'blocked') THEN 0 ELSE 1 END), 0) AS errors, "
+    "COALESCE(SUM(CASE WHEN status = 'blocked' THEN 1 ELSE 0 END), 0) AS blocked, "
+    "COALESCE(SUM(CASE WHEN guardrail LIKE 'masked:%' THEN 1 ELSE 0 END), 0) AS masked, "
     "COALESCE(SUM(CASE WHEN output_valid = 0 THEN 1 ELSE 0 END), 0) AS invalid, "
     "COALESCE(SUM(estimated_cost_usd), 0) AS cost, "
     "COALESCE(SUM(input_tokens), 0) AS input_tokens, "
@@ -125,6 +130,8 @@ class Usage:
     error_rate: float | None
     invalid_outputs: int
     invalid_output_rate: float | None
+    blocked: int
+    masked: int
     cost_usd: float
     cost_per_1k_usd: float | None
     input_tokens: int
@@ -157,8 +164,9 @@ def usage_for(
     """``hallmark_id``'s usage between ``since`` and ``until`` (default: now).
 
     Error rate is over every live call. Invalid outputs are over the calls
-    that answered, since a failed call has no output to check. Cost per 1,000
-    calls is over every live call, failed ones included.
+    whose answer was checked: not a failed call, which has no output, nor one
+    the guardrails blocked. Cost per 1,000 calls is over every live call,
+    failed and blocked ones included.
     """
     db = db or get_database()
     start = since if isinstance(since, str) else _iso(since)
@@ -172,6 +180,7 @@ def usage_for(
     shadow = dict(db.query_one(USAGE_SHADOW_SQL, scope) or {})
     calls = int(totals.get("calls") or 0)
     errors = int(totals.get("errors") or 0)
+    blocked = int(totals.get("blocked") or 0)
     invalid = int(totals.get("invalid") or 0)
     cost = float(totals.get("cost") or 0.0)
     timed = {column: _percentiles(db, column, scope) for column in _TIMED}
@@ -183,7 +192,9 @@ def usage_for(
         errors=errors,
         error_rate=_rate(errors, calls),
         invalid_outputs=invalid,
-        invalid_output_rate=_rate(invalid, calls - errors),
+        invalid_output_rate=_rate(invalid, calls - errors - blocked),
+        blocked=blocked,
+        masked=int(totals.get("masked") or 0),
         cost_usd=round(cost, 8),
         cost_per_1k_usd=round(cost / calls * 1000.0, 6) if calls else None,
         input_tokens=int(totals.get("input_tokens") or 0),

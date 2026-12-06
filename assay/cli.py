@@ -1067,6 +1067,8 @@ def _usage_line(label: str, usage: dict[str, Any]) -> str:
         f"{'-' if per_1k is None else f'${per_1k:.4f}'}  "
         f"p50 {ms(usage['latency_p50_ms'])}  p95 {ms(usage['latency_p95_ms'])}  "
         f"ttft p95 {ms(usage['ttft_p95_ms'])}"
+        + (f"  blocked {usage['blocked']}" if usage.get("blocked") else "")
+        + (f"  masked {usage['masked']}" if usage.get("masked") else "")
         + (f"  shadow calls {usage['shadow_calls']}" if usage["shadow_calls"] else "")
     )
 
@@ -1086,17 +1088,28 @@ def cmd_hallmarks_usage(args: argparse.Namespace) -> int:
 
 
 def cmd_routes_usage(args: argparse.Namespace) -> int:
+    from assay.gateway.budgets import budget_view
     from assay.release.routes import get_route_store
     from assay.release.usage import usage_on_route
 
     route = get_route_store().get(args.route)
     rows = usage_on_route(route, args.window)
+    budget = budget_view(route.name)
     if args.json:
-        _out({"route": route.name, "window": args.window, "hallmarks": rows}, as_json=True)
+        _out(
+            {"route": route.name, "window": args.window, "hallmarks": rows, "budget": budget},
+            as_json=True,
+        )
         return 0
     _rule(f"usage on route {route.name} over the last {args.window}")
     for row in rows:
         print(_usage_line(row["role"], row))
+    if budget is not None:
+        state = "spent: calls are refused" if budget["exhausted"] else "open"
+        print(
+            f"budget  ${budget['spent_usd']:.6f} of ${budget['max_usd']:g} this "
+            f"{budget['period']} (UTC), {state}; resets {budget['resets_at']}"
+        )
     return 0
 
 

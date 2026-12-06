@@ -70,8 +70,19 @@ function usageKpis(u, window){
       ${kpi("Time to first token p50", streamed ? ms(u.ttft_p50_ms) : NA,
             streamed ? `p95 ${ms(u.ttft_p95_ms)}` : "no call streamed")}
     </div>
+    ${u.blocked || u.masked ? `<p class="dim" style="font-size:12px;margin:8px 0 0">The policy's guardrails
+      blocked ${esc(String(u.blocked || 0))} call(s) and masked part of ${esc(String(u.masked || 0))}.</p>` : ""}
     ${u.shadow_calls ? `<p class="dim" style="font-size:12px;margin:8px 0 0">And ${esc(String(u.shadow_calls))}
       shadow call(s), ${usd(u.shadow_cost_usd)}: counted apart, since they answered nobody.</p>` : ""}`;
+}
+/* A route's spend against the budget of the policy in force, when it gives one. */
+function budgetNote(b){
+  if(!b) return "";
+  const share = b.max_usd ? Math.min(b.spent_usd / b.max_usd, 1) : 0;
+  return `<div class="note ${b.exhausted ? "bad" : ""}" style="margin:12px 14px">Budget: ${usd(b.spent_usd)} of
+    ${usd(b.max_usd)} this ${esc(b.period)} (UTC), ${pct(share)} spent${b.exhausted
+      ? ' &mdash; calls are refused with <span class="mono">budget_exceeded</span>' : ""};
+    resets ${when(b.resets_at)}.</div>`;
 }
 function usageTable(rows){
   return table([
@@ -85,6 +96,8 @@ function usageTable(rows){
     { label:"p50", num:true, sort:x => x.latency_p50_ms, render:x => ms(x.latency_p50_ms) },
     { label:"p95", num:true, sort:x => x.latency_p95_ms, render:x => ms(x.latency_p95_ms) },
     { label:"TTFT p95", num:true, sort:x => x.ttft_p95_ms, render:x => ms(x.ttft_p95_ms) },
+    { label:"Blocked / masked", num:true, sort:x => (x.blocked || 0) + (x.masked || 0),
+      render:x => x.blocked || x.masked ? `${int(x.blocked || 0)} / ${int(x.masked || 0)}` : NA },
     { label:"Shadow calls", num:true, sort:x => x.shadow_calls, render:x => x.shadow_calls ? int(x.shadow_calls) : NA },
   ], rows, { id:"routeusage", empty:"The route names no hallmark." });
 }
@@ -297,7 +310,7 @@ async function routeDetail(name){
   const r = res.r.data;
   const hm = r.hallmarks || {};
   const usage = r.kind !== "prompt" ? ""
-    : card("Usage", sect(res.u, d => usageTable(d.hallmarks || []), "usage"),
+    : card("Usage", sect(res.u, d => budgetNote(d.budget) + usageTable(d.hallmarks || []), "usage"),
            { flush:true, sub:`GET /api/v1/routes/{route}/usage · last ${win}`, right: windowPicker(win) });
   const head = `<div class="grid g4">
       ${kpi("Kind", kindBadge(r.kind), `revision ${esc(String(r.revision))}`)}
@@ -369,7 +382,15 @@ function invokeResult(body){
       · ${esc(Number(body.latency_ms).toFixed(1))} ms${body.ttft_ms != null
         ? `, first token at ${esc(Number(body.ttft_ms).toFixed(1))} ms` : ""}
       · trace <span class="mono">${esc(body.trace_id || "—")}</span>
-      ${(body.shadows || []).length ? ` · mirrored to ${body.shadows.length} shadow(s)` : ""}</p>`;
+      ${(body.shadows || []).length ? ` · mirrored to ${body.shadows.length} shadow(s)` : ""}
+      ${maskedNote(body.masked)}</p>`;
+}
+/* Which guardrail patterns masked part of the prompt or the answer. */
+function maskedNote(masked){
+  const m = masked || {};
+  const sides = [["prompt", m.input || []], ["answer", m.output || []]].filter(([, names]) => names.length);
+  return sides.length ? " · masked " + sides.map(([side, names]) =>
+    `${names.map(n => `<span class="mono">${esc(n)}</span>`).join(", ")} in the ${side}`).join("; ") : "";
 }
 
 function wireRouteActions(){

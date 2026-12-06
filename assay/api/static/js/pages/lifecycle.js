@@ -273,6 +273,22 @@ function policyCell(p){
 
 /* The thresholds the gate applies now, read from the policy in force -- not
    from a second copy of the configuration that could disagree with it. */
+/* The policy's gateway section: how calls through prompt routes are run.
+   It governs calls, not decisions, so changing it re-decides nothing. */
+function gatewayNote(g){
+  if(!g) return "";
+  const b = g.budget || {}, gr = g.guardrails || {};
+  const patterns = (gr.patterns || []).length, words = (gr.blocked_words || []).length;
+  const parts = [
+    b.max_usd != null ? `a budget of ${usd(b.max_usd)} per route per ${esc(b.period)} (UTC)` : "no route budget",
+    g.max_tokens != null ? `max_tokens capped at ${int(g.max_tokens)}` : "no max_tokens cap",
+    patterns || words ? `${int(patterns)} guardrail pattern(s) and ${int(words)} blocked word(s)` : "no guardrails",
+  ];
+  return `<p class="dim" style="margin:8px 0 0;font-size:12.5px;max-width:84ch">Calls through prompt
+    routes: ${parts.join("; ")}. This section governs calls, not decisions: changing it applies from
+    the next call and re-decides no hallmark.</p>`;
+}
+
 function gatePolicyCard(active){
   const ap = active.thresholds || {};
   const gated = t => typeof ap[t] === "number" && ap[t] > 0;
@@ -303,7 +319,7 @@ function gatePolicyCard(active){
         zero gates nothing, so it is shown as "no minimum" rather than a passed check. Thresholds are
         never relaxed to let a candidate through, and every decision below names the policy it was
         made under. Champion and challenger are re-scored on the same held-out rows before a
-        promotion is allowed.</p>`,
+        promotion is allowed.</p>${gatewayNote(active.gateway)}`,
     { sub: registered ? `${active.name} v${active.version} · ${digest}`
                       : `derived from the profile · ${digest}`,
       right: registered

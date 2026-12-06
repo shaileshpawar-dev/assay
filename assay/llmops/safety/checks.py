@@ -192,7 +192,7 @@ class SensitiveDataLeakCheck(SafetyCheck):
             match = re.search(pattern, text)
             if match:
                 candidate = match.group(0)
-                if description == "possible payment card number" and not _luhn(candidate):
+                if description == "possible payment card number" and not luhn_valid(candidate):
                     continue
                 # Never echo the matched secret itself into logs or findings.
                 return self._finding(
@@ -270,8 +270,10 @@ class HallucinationIndicatorCheck(SafetyCheck):
         return self._finding(False, detail="no unsupported specifics detected")
 
 
-def _luhn(candidate: str) -> bool:
-    """Luhn checksum, to cut the false-positive rate on long digit strings."""
+def luhn_valid(candidate: str) -> bool:
+    """Luhn checksum, to cut the false-positive rate on long digit strings.
+
+    Shared with the gateway's guardrails (assay.gateway.guardrails)."""
     digits = [int(c) for c in re.sub(r"\D", "", candidate)]
     if not 13 <= len(digits) <= 19:
         return False

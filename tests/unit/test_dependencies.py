@@ -148,6 +148,75 @@ def test_a_tampered_policy_record_fails_the_policy_dependency(issued, repo, sett
     assert not check.holds and "cannot be read" in check.detail
 
 
+def _register_policy(repo, content):
+    record, _ = register_artifact(repo, "policy", GATE_POLICY, content)
+    return record
+
+
+def _issue_under_policy_in_force(store, repo, settings):
+    prompt, _ = repo.register("prompt", "support-summary", {"template": "Summarise {{t}}"})
+    return store.issue(
+        HallmarkDraft(
+            id=new_hallmark_id(),
+            artifact=_ref(prompt),
+            scope=Scope(route="support/summary", stage="production"),
+            policy=active_policy(settings, repo).reference,
+            requested_by="alice",
+        )
+    )
+
+
+def test_a_policy_that_changes_only_its_gateway_section_stales_nothing(issued, repo, settings):
+    """Phase 3 (docs/gateway.md, Policy): the gateway section governs calls,
+    not decisions, so a budget edit is not a new measure of the hallmark."""
+    rules = active_policy(settings, repo).policy.content()
+    budgeted = _register_policy(repo, {**rules, "gateway": {"budget": {"max_usd": 5}}})
+
+    check = _check(issued, repo, settings)["policy"]
+
+    assert check.holds
+    assert (check.expected, check.current) == (issued.policy.digest, budgeted.digest)
+    assert "only its gateway section differs" in check.detail
+    # A decision rule changed with it is a new policy.
+    stricter = {**rules, "thresholds": {**rules["thresholds"], "min_f1": 0.99}}
+    _register_policy(repo, {**stricter, "gateway": {"budget": {"max_usd": 5}}})
+    check = _check(issued, repo, settings)["policy"]
+    assert not check.holds and "default v2" in check.detail
+
+
+def test_a_hallmark_under_a_registered_policy_holds_through_gateway_edits(
+    repo, store, settings
+):
+    rules = active_policy(settings, repo).policy.content()
+    _register_policy(repo, {**rules, "gateway": {"max_tokens": 100}})
+    hallmark = _issue_under_policy_in_force(store, repo, settings)
+    assert hallmark.policy.source == "registered"
+
+    _register_policy(repo, {**rules, "gateway": {"max_tokens": 200, "budget": {"max_usd": 1}}})
+    assert _check(hallmark, repo, settings)["policy"].holds
+    _register_policy(repo, rules)  # the gateway section back at its defaults
+    assert _check(hallmark, repo, settings)["policy"].holds
+
+
+def test_a_tampered_record_of_the_hallmarks_policy_cannot_vouch_for_its_rules(
+    repo, store, settings, db
+):
+    """Only the full digest can match when the record the hallmark names no
+    longer bears it."""
+    rules = active_policy(settings, repo).policy.content()
+    _register_policy(repo, {**rules, "gateway": {"max_tokens": 100}})
+    hallmark = _issue_under_policy_in_force(store, repo, settings)
+    _register_policy(repo, {**rules, "gateway": {"max_tokens": 200}})
+    db.execute(
+        "UPDATE artifacts SET content = ? WHERE kind = 'policy' AND version = 1",
+        ('{"approval":{"gate_enabled":false}}',),
+    )
+
+    check = _check(hallmark, repo, settings)["policy"]
+
+    assert not check.holds and "default v2" in check.detail
+
+
 def test_an_expired_hallmark_fails_its_age():
     now = datetime(2026, 12, 6, 12, tzinfo=UTC)
     soon = (now + timedelta(days=1)).isoformat().replace("+00:00", "Z")

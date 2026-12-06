@@ -19,6 +19,8 @@ import yaml
 from pydantic import SecretStr
 
 from assay.core.exceptions import (
+    BudgetExceededError,
+    GuardrailBlockedError,
     HallmarkError,
     HallmarkStaleError,
     NoValidHallmarkError,
@@ -28,13 +30,16 @@ from assay.core.exceptions import (
 from assay.golden.sets import load_manifest
 from assay.llmops.prompts.spec import RenderedPrompt, parse_prompt
 from assay.llmops.stub_upstream import events, reply
+from assay.policy.active import GATE_POLICY, active_policy
 from assay.registry.artifacts import ArtifactRepository
 from assay.registry.kinds import register_artifact
 from assay.release.decisions import HallmarkRequest, get_decision_service
+from assay.release.dependencies import verify_fully
 from assay.release.invoke import (
     HALLMARK_HEADER,
     InvokeService,
     _usage,
+    capped,
     checked_output,
     pick,
     split_point,
@@ -603,6 +608,230 @@ def test_a_shadow_names_its_own_hallmark_to_the_endpoint(
     invoker.mirror(ROUTE, [staging.id], TICKET, request_id="r")
 
     assert upstream.requests[-1].headers[HALLMARK_HEADER] == staging.id
+
+
+# --------------------------------------------------------------------------- #
+# The policy's gateway section (docs/gateway.md, Policy)
+# --------------------------------------------------------------------------- #
+# Assembled at run time: no file holds a string a secret scanner would flag.
+AWS_KEY = "AKIA" + "Q7" * 8
+PRICED = {"input": 1000.0, "output": 1000.0}  # per million tokens: a call costs cents
+
+
+def _gateway(repo, **gateway):
+    """Register ``default``: the decision rules in force, with this gateway section."""
+    rules = active_policy(repository=repo).policy.decision_content()
+    record, _ = register_artifact(
+        repo, "policy", GATE_POLICY, {**rules, "gateway": gateway}, author="pat"
+    )
+    return record
+
+
+def test_a_gateway_change_applies_from_the_next_call_and_stales_nothing(
+    released, invoker, upstream, repo, db
+):
+    first, _ = released  # max_tokens 200
+    _promote(first)
+
+    _gateway(repo, max_tokens=50)
+    invoker.invoke(ROUTE, TICKET, key="a", request_id="a")
+    _gateway(repo, max_tokens=500)
+    invoker.invoke(ROUTE, TICKET, key="b", request_id="b")
+
+    # The cap holds the version's own max_tokens down, never up.
+    assert [upstream.payload(i)["max_tokens"] for i in (0, 1)] == [50, 200]
+    assert [t["max_tokens"] for t in _traces(db)] == [50, 200]
+    # The hallmark was decided under the profile's policy and still holds:
+    # only the gateway section of the policy in force differs.
+    [policy] = [
+        d for d in verify_fully(first, repository=repo).dependencies if d.kind == "policy"
+    ]
+    assert policy.holds and "only its gateway section differs" in policy.detail
+
+
+def test_capped_keeps_the_versions_own_max_tokens_under_the_cap():
+    spec = parse_prompt({**PROMPT, "parameters": {"temperature": 0}})
+    assert capped(spec.parameters, None) is spec.parameters
+    assert capped(spec.parameters, 64).max_tokens == 64  # the version asks for none
+    assert capped(parse_prompt(PROMPT).parameters, 64).max_tokens == 64
+    assert capped(parse_prompt(PROMPT).parameters, 6400).max_tokens == 200
+
+
+def test_a_route_past_its_budget_is_refused_before_any_call(
+    released, invoker, upstream, repo, db, settings, monkeypatch
+):
+    first, _ = released
+    _promote(first)
+    monkeypatch.setitem(settings.llm.pricing, "stub-model", PRICED)
+    _gateway(repo, budget={"max_usd": 0.01})
+
+    spent = invoker.invoke(ROUTE, TICKET, key="a", request_id="a")  # under it when it starts
+    assert spent.cost_usd > 0.01
+    with pytest.raises(BudgetExceededError) as caught:
+        invoker.invoke(ROUTE, TICKET, key="b", request_id="b")
+
+    assert caught.value.headers is not None
+    assert int(caught.value.headers["Retry-After"]) > 0
+    assert caught.value.details["route"] == ROUTE
+    assert len(upstream.requests) == 1  # nothing was sent
+    assert len(_traces(db)) == 1  # and nothing that was not a call is traced
+    # A larger budget applies from the next call.
+    _gateway(repo, budget={"max_usd": 100})
+    invoker.invoke(ROUTE, TICKET, key="c", request_id="c")
+    assert len(upstream.requests) == 2
+
+
+def test_a_shadow_past_the_budget_is_not_called(
+    released, invoker, upstream, repo, decisions, settings, monkeypatch
+):
+    first, _ = released
+    staging = _hallmark(
+        decisions, _prompt(repo, parameters={"max_tokens": 80}).version, "staging"
+    )
+    _promote(first)
+    _promote(staging, strategy="shadow")
+    monkeypatch.setitem(settings.llm.pricing, "stub-model", PRICED)
+    _gateway(repo, budget={"max_usd": 0.01})
+
+    result = invoker.invoke(ROUTE, TICKET, key="k", request_id="r")
+    [outcome] = invoker.mirror(ROUTE, result.shadows, TICKET, request_id="r")
+
+    assert (outcome["status"], outcome["code"]) == ("refused", "budget_exceeded")
+    assert len(upstream.requests) == 1
+
+
+def test_an_input_guardrail_masks_the_prompt_before_it_is_sent(
+    released, invoker, upstream, repo, db
+):
+    first, _ = released
+    _promote(first)
+    _gateway(repo, guardrails={"patterns": [{"name": "email", "action": "mask"}]})
+
+    result = invoker.invoke(
+        ROUTE, {"ticket_text": "jane.doe@example.com cannot log in"}, key="k", request_id="r"
+    )
+
+    sent = upstream.payload()["messages"][-1]["content"]
+    assert "[EMAIL_REDACTED] cannot log in" in sent and "jane.doe" not in sent
+    assert result.view()["masked"] == {"input": ["email"], "output": []}
+    [trace] = _traces(db)
+    assert (
+        "jane.doe" not in trace["rendered_prompt"] and "jane.doe" not in trace["output_text"]
+    )
+    assert trace["guardrail"] == "masked:email"
+    assert trace["metadata"]["masked"] == {"input": ["email"]}
+
+
+def test_an_input_guardrail_blocks_the_call_and_never_reports_what_it_matched(
+    released, invoker, upstream, repo, db
+):
+    first, _ = released
+    _promote(first)
+    _gateway(
+        repo,
+        guardrails={
+            "patterns": [
+                {"name": "email", "action": "mask"},
+                {
+                    "name": "aws_access_key",
+                    "action": "block",
+                    "applies_to": ["input", "output"],
+                },
+            ]
+        },
+    )
+
+    with pytest.raises(GuardrailBlockedError) as caught:
+        invoker.invoke(
+            ROUTE,
+            {"ticket_text": f"my key is {AWS_KEY}, a@example.com"},
+            key="k",
+            request_id="r",
+        )
+
+    error = caught.value
+    assert (error.code, error.http_status) == ("guardrail_blocked", 422)
+    assert (error.details["pattern"], error.details["side"]) == ("aws_access_key", "input")
+    assert AWS_KEY not in json.dumps(error.to_dict())
+    assert upstream.requests == []  # nothing was sent
+    [trace] = _traces(db)
+    assert (trace["status"], trace["error_code"]) == ("blocked", "guardrail_blocked")
+    assert trace["guardrail"] == "blocked:aws_access_key"
+    assert trace["rendered_prompt"] is None and trace["output_text"] is None
+    assert AWS_KEY not in json.dumps(trace)
+
+
+def test_an_output_guardrail_masks_the_answer_before_the_output_check(
+    released, invoker, upstream, repo, db
+):
+    first, _ = released
+    _promote(first)
+    _gateway(
+        repo,
+        guardrails={"patterns": [{"name": "email", "action": "mask", "applies_to": "output"}]},
+    )
+
+    # The stub echoes the prompt into its summary, so the address comes back.
+    result = invoker.invoke(
+        ROUTE, {"ticket_text": "jane.doe@example.com cannot log in"}, key="k", request_id="r"
+    )
+
+    assert "jane.doe@example.com" in upstream.payload()["messages"][-1]["content"]
+    assert result.valid is True
+    assert "[EMAIL_REDACTED]" in result.output["summary"]
+    assert "jane.doe" not in result.output["summary"]
+    assert result.view()["masked"] == {"input": [], "output": ["email"]}
+    [trace] = _traces(db)
+    assert "jane.doe" not in trace["output_text"]
+    assert trace["guardrail"] == "masked:email"
+
+
+def test_an_output_guardrail_blocks_the_answer_after_the_call_is_paid_for(
+    released, invoker, upstream, repo, db, settings, monkeypatch
+):
+    first, _ = released
+    _promote(first)
+    monkeypatch.setitem(settings.llm.pricing, "stub-model", PRICED)
+    _gateway(repo, guardrails={"blocked_words": ["falcon"]})
+    # A blocked word blocks on either side; the prompt names no falcon, the answer does.
+    upstream.answer = lambda request: httpx.Response(
+        200, json={"choices": [{"message": {"content": "Project Falcon ships on Friday"}}]}
+    )
+
+    with pytest.raises(GuardrailBlockedError) as caught:
+        invoker.invoke(ROUTE, TICKET, key="k", request_id="r")
+
+    assert (caught.value.details["pattern"], caught.value.details["side"]) == (
+        "blocked_words",
+        "output",
+    )
+    assert "Falcon" not in caught.value.message and "falcon" not in caught.value.message
+    assert len(upstream.requests) == 1
+    [trace] = _traces(db)
+    assert (trace["status"], trace["guardrail"]) == ("blocked", "blocked:blocked_words")
+    assert trace["estimated_cost_usd"] > 0  # the call was made: its cost counts
+    assert trace["output_text"] is None and trace["rendered_prompt"] is not None
+
+
+def test_a_shadow_held_to_the_guardrails_reports_the_block(
+    released, invoker, upstream, repo, decisions, db
+):
+    first, _ = released
+    staging = _hallmark(
+        decisions, _prompt(repo, parameters={"max_tokens": 80}).version, "staging"
+    )
+    _promote(first)
+    _promote(staging, strategy="shadow")
+    _gateway(repo, guardrails={"patterns": [{"name": "aws_access_key", "action": "block"}]})
+
+    outcomes = invoker.mirror(
+        ROUTE, [staging.id], {"ticket_text": f"key {AWS_KEY}"}, request_id="r"
+    )
+
+    assert [(o["status"], o["code"]) for o in outcomes] == [("blocked", "guardrail_blocked")]
+    assert upstream.requests == []
+    [trace] = _traces(db)
+    assert (trace["variant"], trace["status"]) == ("shadow", "blocked")
 
 
 # --------------------------------------------------------------------------- #

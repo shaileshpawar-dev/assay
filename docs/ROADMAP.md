@@ -17,7 +17,7 @@ Every phase must keep these true.
 | # | Invariant |
 |---|---|
 | I1 | **No hallmark, no traffic.** A route serves an artifact only under a valid, signed decision ("hallmark") whose digest matches it |
-| I2 | **Evidence binding.** A hallmark stays valid only while every digest it names — artifact, golden set, judge, policy — is unchanged |
+| I2 | **Evidence binding.** A hallmark stays valid only while every digest it names — artifact, golden set, judge, policy — is unchanged; a policy is compared by its decision rules, since its gateway section governs calls, not decisions |
 | I3 | **Calibrated judges only.** LLM-judge output gates a release only if its measured agreement with human labels clears policy |
 | I4 | **No promotion on noise.** A candidate wins only if the lower bound of its paired confidence interval clears the margin |
 | I5 | **Separation of duties.** Where a human is required, the approver is not the author, and approval re-runs every check |
@@ -87,9 +87,9 @@ Design: [hallmarks.md](hallmarks.md).
 
 Design: [gateway.md](gateway.md).
 
-- [ ] Cost per 1,000 calls is visible per hallmark, with error rate, latency and TTFT (API, CLI, console)
+- [x] Cost per 1,000 calls is visible per hallmark, with error rate, latency and TTFT (API, CLI, console)
 - [ ] A canary steps 10% → 50% → 100% under Assay's control, and is withdrawn on an injected error-rate breach and on an injected cost breach
-- [ ] Budgets and guardrails come from the policy, and every policy written before Phase 3 keeps its digest
+- [x] Budgets and guardrails come from the policy, and every policy written before Phase 3 keeps its digest
 - [ ] The controller writes one gateway deployment per hallmark, removes it after its traffic, and restores one edited behind its back
 - [ ] A direct call to a governed model group with a team key is refused, against a real LiteLLM proxy and not only the fake
 - [ ] Every new bypass-matrix row (B17–B21) has a passing named test

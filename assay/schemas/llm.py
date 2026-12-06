@@ -170,13 +170,16 @@ class LLMTrace(BaseModel):
     git_commit: str = "unknown"
     created_at: str = Field(default_factory=utcnow_iso)
     # A call through a prompt route (Phase 2): the hallmark, route and variant
-    # it served under, whether its output held to the schema, and the time to
-    # its first streamed token. None for calls outside a route.
+    # it served under, whether its output held to the schema, the time to its
+    # first streamed token, and what the policy's guardrails did to it
+    # (``masked:<pattern>,...`` or ``blocked:<pattern>``; Phase 3). None for
+    # calls outside a route.
     hallmark_id: str | None = None
     route: str | None = None
     variant: str | None = None
     output_valid: bool | None = None
     ttft_ms: float | None = None
+    guardrail: str | None = None
 
 
 class LLMGenerateResponse(BaseModel):

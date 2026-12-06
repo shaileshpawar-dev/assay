@@ -10,21 +10,31 @@ A caller names a route, never a prompt version. Each call:
 3. checks the route still calls the endpoint the hallmark names, serving the
    model it names, and that the prompt version's record still bears the
    hallmark's digest -- so what is rendered is what was decided on;
-4. renders the version in the sandbox with the caller's variables;
-5. calls the endpoint with the version's generation parameters -- streamed,
-   where the endpoint streams, to time the first token (Phase 3,
-   docs/gateway.md) -- and assembles the whole answer;
-6. checks the output against the version's output schema, and says whether it
-   holds rather than hiding an answer that does not;
-7. records a trace naming the hallmark, the route and the digest.
+4. refuses the call with ``budget_exceeded`` once the route has spent the
+   budget the policy in force gives it for the period (Phase 3,
+   docs/gateway.md, Policy);
+5. renders the version in the sandbox with the caller's variables, and holds
+   the rendered prompt to the policy's guardrails: a match is masked, or
+   blocks the call with ``guardrail_blocked`` before anything is sent;
+6. calls the endpoint with the version's generation parameters, ``max_tokens``
+   held to the policy's cap -- streamed, where the endpoint streams, to time
+   the first token -- and assembles the whole answer;
+7. holds the answer to the guardrails too, then checks it against the
+   version's output schema, and says whether it holds rather than hiding an
+   answer that does not;
+8. records a trace naming the hallmark, the route, the digest and what the
+   guardrails did -- never the text a guardrail blocked.
 
-Shadow hallmarks get the same variables once the caller has its answer. What
-they return is traced, never shown to the caller, and a shadow that fails
+The gateway section of the policy is read for every call, so a change to a
+budget, a guardrail or the cap applies from the next call. Shadow hallmarks
+get the same variables once the caller has its answer, under the same rules.
+What they return is traced, never shown to the caller, and a shadow that fails
 changes nothing for the caller.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import threading
@@ -39,6 +49,7 @@ from assay.core.config import InvokeEndpoint, Settings, get_settings
 from assay.core.exceptions import (
     AssayError,
     ConfigurationError,
+    GuardrailBlockedError,
     HallmarkError,
     HallmarkStaleError,
     NoValidHallmarkError,
@@ -46,6 +57,8 @@ from assay.core.exceptions import (
     UpstreamError,
 )
 from assay.core.logging import get_logger
+from assay.gateway.budgets import enforce_budget
+from assay.gateway.guardrails import BLOCKED_WORDS, screen, verdict
 from assay.llmops.prompts.spec import (
     GenerationParameters,
     PromptSpec,
@@ -55,8 +68,9 @@ from assay.llmops.prompts.spec import (
     validate_output,
 )
 from assay.llmops.providers.base import estimate_tokens
+from assay.policy.spec import GatewayRules, GuardrailRules
 from assay.registry.artifacts import ArtifactRepository
-from assay.release.dependencies import check_upstream
+from assay.release.dependencies import check_upstream, policy_for_scope
 from assay.release.guard import ReleaseGuard, get_release_guard
 from assay.release.hallmarks import Hallmark, HallmarkStore, get_hallmark_store
 from assay.release.routes import Route, RouteStore, get_route_store
@@ -185,6 +199,8 @@ class Invocation:
     cost_usd: float
     trace_id: str | None
     shadows: tuple[str, ...] = field(default_factory=tuple)
+    # The guardrail patterns that masked part of the prompt or the answer.
+    masked: dict[str, list[str]] = field(default_factory=dict)
 
     def view(self) -> dict[str, Any]:
         return {
@@ -200,7 +216,77 @@ class Invocation:
             "cost_usd": self.cost_usd,
             "trace_id": self.trace_id,
             "shadows": list(self.shadows),
+            "masked": {
+                "input": list(self.masked.get("input", [])),
+                "output": list(self.masked.get("output", [])),
+            },
         }
+
+
+@dataclass(frozen=True)
+class Answered:
+    """One call answered under the gateway's rules, and traced."""
+
+    reply: Reply
+    output: Any
+    valid: bool
+    problems: list[str]
+    cost_usd: float
+    trace_id: str | None
+    masked: dict[str, list[str]]
+
+
+def capped(parameters: GenerationParameters, cap: int | None) -> GenerationParameters:
+    """The generation parameters with ``max_tokens`` held to the policy's cap:
+    the cap where the version asks for none or for more, else its own."""
+    if cap is None:
+        return parameters
+    asked = parameters.max_tokens
+    return parameters.model_copy(
+        update={"max_tokens": cap if asked is None else min(asked, cap)}
+    )
+
+
+def screened_input(
+    rendered: RenderedPrompt, rules: GuardrailRules
+) -> tuple[RenderedPrompt, list[str], str | None]:
+    """The rendered prompt as it is sent -- masked where the guardrails mask --
+    the patterns that masked it, and the one that blocks it, if one does."""
+    masked: list[str] = []
+    parts: dict[str, str | None] = {}
+    for part in ("system", "prompt"):
+        text = getattr(rendered, part)
+        if text is None:
+            parts[part] = None
+            continue
+        result = screen(text, rules, "input")
+        if result.blocked is not None:
+            return rendered, [], result.blocked
+        parts[part] = result.text
+        masked += result.masked
+    return (
+        RenderedPrompt(system=parts["system"], prompt=parts["prompt"] or ""),
+        list(dict.fromkeys(masked)),
+        None,
+    )
+
+
+def blocked_error(target: Target, pattern: str, side: str) -> GuardrailBlockedError:
+    """The refusal of a blocked call: it names the pattern and the side, never
+    the text the pattern matched."""
+    what = (
+        "a word the policy blocks"
+        if pattern == BLOCKED_WORDS
+        else f"the policy's guardrail {pattern!r}"
+    )
+    where = "the rendered prompt" if side == "input" else "the endpoint's answer"
+    return GuardrailBlockedError(
+        f"the call was blocked: {what} matched {where} (what it matched is not reported)",
+        route=target.record.scope.route,
+        hallmark=target.record.id,
+        pattern=pattern,
+        side=side,
+    )
 
 
 def checked_output(spec: PromptSpec, text: str) -> tuple[Any, bool, list[str]]:
@@ -364,6 +450,13 @@ class InvokeService:
             )
         return resolved
 
+    def rules(self, target: Target) -> GatewayRules:
+        """The gateway section of the policy in force for the hallmark's scope.
+        It is read for every call, so a change applies from the next one."""
+        return policy_for_scope(
+            target.record.scope, self.settings, self.repository
+        ).policy.gateway
+
     # -- calling ------------------------------------------------------------ #
     def call(
         self,
@@ -448,54 +541,126 @@ class InvokeService:
         """Answer one call to ``route_name`` (see the module docstring)."""
         route, placement = self.place(route_name, key)
         target = self.target(route_name, placement.hallmark_id, "traffic")
+        rules = self.rules(target)
+        enforce_budget(route_name, rules.budget)
         rendered = render(target.spec, variables)
+        answered = self._run(
+            request_id,
+            target,
+            placement.variant,
+            rendered,
+            rules,
+            extra={"key": key, "revision": route.revision},
+        )
+        return Invocation(
+            request_id=request_id,
+            placement=placement,
+            target=target,
+            output=answered.output,
+            valid=answered.valid,
+            problems=answered.problems,
+            reply=answered.reply,
+            cost_usd=answered.cost_usd,
+            trace_id=answered.trace_id,
+            shadows=tuple(h for h in route.shadow if h != placement.hallmark_id),
+            masked=answered.masked,
+        )
+
+    def _run(
+        self,
+        request_id: str,
+        target: Target,
+        variant: str,
+        rendered: RenderedPrompt,
+        rules: GatewayRules,
+        *,
+        extra: dict[str, Any],
+    ) -> Answered:
+        """Screen the prompt, call, screen the answer, check it, and trace the
+        call -- a blocked or failed one too, before raising
+        ``guardrail_blocked`` or ``upstream_failed``."""
+        parameters = capped(target.spec.parameters, rules.max_tokens)
+        sent, masked_input, blocked = screened_input(rendered, rules.guardrails)
+        if blocked is not None:
+            # Nothing was sent; the prompt that matched is not stored.
+            self._trace(
+                request_id,
+                target,
+                variant,
+                None,
+                parameters,
+                reply=None,
+                status="blocked",
+                error_code=GuardrailBlockedError.code,
+                guardrail=verdict((), blocked),
+                extra={**extra, "guardrail_side": "input"},
+            )
+            raise blocked_error(target, blocked, "input")
         try:
             reply = self.call(
                 target.endpoint_name,
                 target.endpoint,
-                rendered,
-                target.spec.parameters,
+                sent,
+                parameters,
                 hallmark_id=target.record.id,
             )
         except UpstreamError as exc:
             self._trace(
                 request_id,
                 target,
-                placement.variant,
-                rendered,
+                variant,
+                sent,
+                parameters,
                 reply=None,
                 error_code=exc.code,
-                extra={"key": key, "revision": route.revision},
+                guardrail=verdict(masked_input, None),
+                extra=extra,
             )
             raise
-        output, valid, problems = checked_output(target.spec, reply.text)
         cost = self._cost(reply)
+        answer = screen(reply.text, rules.guardrails, "output")
+        if answer.blocked is not None:
+            # The call was made and is paid for; the answer that matched is
+            # neither returned nor stored.
+            self._trace(
+                request_id,
+                target,
+                variant,
+                sent,
+                parameters,
+                reply=reply,
+                cost=cost,
+                status="blocked",
+                error_code=GuardrailBlockedError.code,
+                guardrail=verdict((), answer.blocked),
+                keep_output=False,
+                extra={**extra, "guardrail_side": "output"},
+            )
+            raise blocked_error(target, answer.blocked, "output")
+        reply = dataclasses.replace(reply, text=answer.text)
+        output, valid, problems = checked_output(target.spec, reply.text)
+        masked = {"input": masked_input, "output": list(answer.masked)}
         trace_id = self._trace(
             request_id,
             target,
-            placement.variant,
-            rendered,
+            variant,
+            sent,
+            parameters,
             reply=reply,
             cost=cost,
+            guardrail=verdict([*masked_input, *answer.masked], None),
             extra={
-                "key": key,
-                "revision": route.revision,
+                **extra,
                 "valid": valid,
                 **({"problems": problems} if problems else {}),
+                **(
+                    {"masked": {k: v for k, v in masked.items() if v}}
+                    if any(masked.values())
+                    else {}
+                ),
             },
         )
-        return Invocation(
-            request_id=request_id,
-            placement=placement,
-            target=target,
-            output=output,
-            valid=valid,
-            problems=problems,
-            reply=reply,
-            cost_usd=cost,
-            trace_id=trace_id,
-            shadows=tuple(h for h in route.shadow if h != placement.hallmark_id),
-        )
+        return Answered(reply, output, valid, problems, cost, trace_id, masked)
 
     def resolve(self, route_name: str, key: str) -> dict[str, Any]:
         """Where ``key`` lands, and whether that hallmark would answer now --
@@ -522,6 +687,9 @@ class InvokeService:
             outcome: dict[str, Any] = {"hallmark_id": hallmark_id}
             try:
                 target = self.target(route_name, hallmark_id, "shadow")
+                rules = self.rules(target)
+                # A shadow's calls cost the same: past the budget, it is not called.
+                enforce_budget(route_name, rules.budget)
                 rendered = render(target.spec, variables)
             except AssayError as exc:
                 outcome.update(status="refused", code=exc.code, detail=exc.message)
@@ -537,23 +705,19 @@ class InvokeService:
                 outcomes.append(outcome)
                 continue
             try:
-                reply = self.call(
-                    target.endpoint_name,
-                    target.endpoint,
-                    rendered,
-                    target.spec.parameters,
-                    hallmark_id=target.record.id,
-                )
-            except UpstreamError as exc:
-                self._trace(
+                answered = self._run(
                     request_id,
                     target,
                     "shadow",
                     rendered,
-                    reply=None,
-                    error_code=exc.code,
+                    rules,
                     extra={"mirrors": request_id},
                 )
+            except GuardrailBlockedError as exc:
+                outcome.update(status="blocked", code=exc.code, detail=exc.message)
+                outcomes.append(outcome)
+                continue
+            except UpstreamError as exc:
                 outcome.update(status="failed", code=exc.code, detail=exc.message)
                 outcomes.append(outcome)
                 continue
@@ -562,24 +726,7 @@ class InvokeService:
                 logger.exception("invoke.shadow_failed", extra={"route": route_name})
                 outcomes.append(outcome)
                 continue
-            _, valid, problems = checked_output(target.spec, reply.text)
-            outcome.update(
-                status="answered",
-                valid=valid,
-                trace_id=self._trace(
-                    request_id,
-                    target,
-                    "shadow",
-                    rendered,
-                    reply=reply,
-                    cost=self._cost(reply),
-                    extra={
-                        "mirrors": request_id,
-                        "valid": valid,
-                        **({"problems": problems} if problems else {}),
-                    },
-                ),
-            )
+            outcome.update(status="answered", valid=answered.valid, trace_id=answered.trace_id)
             outcomes.append(outcome)
         return outcomes
 
@@ -598,18 +745,24 @@ class InvokeService:
         request_id: str,
         target: Target,
         variant: str,
-        rendered: RenderedPrompt,
+        rendered: RenderedPrompt | None,
+        parameters: GenerationParameters,
         *,
         reply: Reply | None,
         cost: float = 0.0,
+        status: str | None = None,
         error_code: str | None = None,
+        guardrail: str | None = None,
+        keep_output: bool = True,
         extra: dict[str, Any] | None = None,
     ) -> str | None:
-        """Record the call; losing a trace never fails the call."""
+        """Record the call; losing a trace never fails the call. A prompt the
+        guardrails blocked is passed as None, and an answer they blocked is
+        not kept, so neither is stored."""
         from assay.llmops.token_tracking import TraceStore
 
         artifact = target.record.artifact
-        parameters = target.spec.parameters
+        status = status or ("ok" if reply is not None else "error")
         try:
             trace = TraceStore(settings=self.settings).record(
                 request_id=request_id,
@@ -622,10 +775,10 @@ class InvokeService:
                 prompt_version=str(artifact.version),
                 temperature=parameters.temperature,
                 max_tokens=parameters.max_tokens,
-                status="ok" if reply is not None else "error",
+                status=status,
                 error_code=error_code,
-                rendered_prompt=rendered.prompt,
-                output_text=reply.text if reply is not None else None,
+                rendered_prompt=rendered.prompt if rendered is not None else None,
+                output_text=reply.text if reply is not None and keep_output else None,
                 metadata={
                     "hallmark_id": target.record.id,
                     "route": target.record.scope.route,
@@ -639,11 +792,12 @@ class InvokeService:
                 variant=variant,
                 output_valid=_valid_flag((extra or {}).get("valid")),
                 ttft_ms=reply.ttft_ms if reply is not None else None,
+                guardrail=guardrail,
             )
         except Exception:  # pragma: no cover - TraceStore already guards its write
             logger.exception("invoke.trace_failed", extra={"request_id": request_id})
             return None
-        _count(target, reply, cost, variant, valid=(extra or {}).get("valid"))
+        _count(target, reply, cost, variant, valid=(extra or {}).get("valid"), status=status)
         return trace.id
 
 
@@ -653,12 +807,20 @@ def _valid_flag(valid: Any) -> bool | None:
 
 
 def _count(
-    target: Target, reply: Reply | None, cost: float, variant: str, *, valid: Any
+    target: Target,
+    reply: Reply | None,
+    cost: float,
+    variant: str,
+    *,
+    valid: Any,
+    status: str = "ok",
 ) -> None:
     """The call in the Prometheus series every LLM call is counted in."""
     from assay.monitoring.metrics import record_llm_call
 
-    if reply is None:
+    if status == "blocked":
+        outcome = "blocked"
+    elif reply is None:
         outcome = "error"
     elif valid is False:
         outcome = "invalid_output"

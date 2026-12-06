@@ -19,7 +19,7 @@ from assay.llmops.prompts.registry import PromptRegistry
 from assay.llmops.providers.base import estimate_tokens
 from assay.llmops.providers.factory import build_provider, provider_status
 from assay.llmops.providers.mock import MockProvider
-from assay.llmops.safety.checks import SafetyScreen, _luhn
+from assay.llmops.safety.checks import SafetyScreen, luhn_valid
 from assay.llmops.token_tracking import TraceStore
 from assay.schemas.llm import (
     LLMEvalCase,
@@ -296,8 +296,8 @@ def test_card_numbers_are_detected_in_output(screen):
 
 
 def test_luhn_rejects_random_digit_strings():
-    assert _luhn("4111111111111111")
-    assert not _luhn("1234567890123456")
+    assert luhn_valid("4111111111111111")
+    assert not luhn_valid("1234567890123456")
 
 
 def test_api_keys_are_detected(screen):

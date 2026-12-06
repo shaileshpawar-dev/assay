@@ -64,6 +64,7 @@ class TraceStore:
         variant: str | None = None,
         output_valid: bool | None = None,
         ttft_ms: float | None = None,
+        guardrail: str | None = None,
     ) -> LLMTrace:
         trace = LLMTrace(
             request_id=request_id,
@@ -89,6 +90,7 @@ class TraceStore:
             variant=variant,
             output_valid=output_valid,
             ttft_ms=round(float(ttft_ms), 3) if ttft_ms is not None else None,
+            guardrail=guardrail,
         )
 
         try:
@@ -97,8 +99,8 @@ class TraceStore:
                 "prompt_version, temperature, max_tokens, input_tokens, output_tokens, "
                 "total_tokens, latency_ms, estimated_cost_usd, status, error_code, "
                 "safety_verdict, rendered_prompt, output_text, metadata, git_commit, "
-                "created_at, hallmark_id, route, variant, output_valid, ttft_ms) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "created_at, hallmark_id, route, variant, output_valid, ttft_ms, guardrail) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     trace.id,
                     trace.request_id,
@@ -126,6 +128,7 @@ class TraceStore:
                     trace.variant,
                     None if trace.output_valid is None else int(trace.output_valid),
                     trace.ttft_ms,
+                    trace.guardrail,
                 ),
             )
         except Exception as exc:

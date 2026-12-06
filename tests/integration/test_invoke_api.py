@@ -406,3 +406,114 @@ def test_injected_errors_show_in_the_hallmarks_error_rate(client, stub):
     assert answers[1].json()["error"]["code"] == "upstream_failed"
     usage = client.get(f"/api/v1/hallmarks/{first}/usage?window=1h").json()
     assert (usage["calls"], usage["errors"], usage["error_rate"]) == (6, 3, 0.5)
+
+
+# --------------------------------------------------------------------------- #
+# The policy's gateway section (docs/gateway.md, Policy)
+# --------------------------------------------------------------------------- #
+# Assembled at run time: no file holds a string a secret scanner would flag.
+AWS_KEY = "AKIA" + "Q7" * 8
+
+
+def _gateway(client, **gateway):
+    """Register ``default`` over HTTP: the decision rules in force, with this
+    gateway section."""
+    active = client.get("/api/v1/policies").json()["active"]
+    rules = {k: v for k, v in active["content"].items() if k != "gateway"}
+    response = client.post(
+        "/api/v1/policies",
+        json={"name": "default", "policy": yaml.safe_dump({**rules, "gateway": gateway})},
+    )
+    assert response.status_code in (200, 201), response.text
+    return response.json()
+
+
+def _stored_traces() -> str:
+    from assay.core.db import get_database
+
+    return json.dumps([dict(row) for row in get_database().query("SELECT * FROM llm_traces")])
+
+
+def test_a_gateway_only_policy_change_leaves_every_hallmark_serving(client, stub):
+    first = _release(client)
+    _promote(client, first)
+    before = client.get("/api/v1/policies").json()["active"]
+
+    registered = _gateway(client, max_tokens=64, budget={"max_usd": 50})
+
+    after = client.get("/api/v1/policies").json()["active"]
+    assert registered["digest"] != before["digest"] == before["decision_digest"]
+    assert after["decision_digest"] == before["decision_digest"]
+    assert after["gateway"]["max_tokens"] == 64
+    verified = client.get(f"/api/v1/hallmarks/{first}/verify").json()
+    assert verified["serves"] is True
+    [policy] = [d for d in verified["dependencies"] if d["kind"] == "policy"]
+    assert policy["holds"] and "only its gateway section differs" in policy["detail"]
+    # The sweep re-decides nothing.
+    from assay.release.staleness import StalenessEngine
+
+    assert {f.outcome for f in StalenessEngine().sweep(actor="test")} == {"holds"}
+    answered = _invoke(client)
+    assert answered.status_code == 200, answered.text
+    assert answered.json()["hallmark_id"] == first
+    assert stub.calls[-1][1]["max_tokens"] == 64
+
+
+def test_a_route_past_its_budget_is_refused_with_retry_after(
+    client, stub, settings, monkeypatch
+):
+    monkeypatch.setitem(
+        settings.llm.pricing, "stub-model", {"input": 1000.0, "output": 1000.0}
+    )
+    first = _release(client)
+    _promote(client, first)
+    _gateway(client, budget={"max_usd": 0.01, "period": "day"})
+
+    assert _invoke(client, key="a").status_code == 200
+    refused = _invoke(client, key="b")
+
+    assert refused.status_code == 429, refused.text
+    assert refused.json()["error"]["code"] == "budget_exceeded"
+    assert 0 < int(refused.headers["Retry-After"]) <= 24 * 3600
+    assert len(stub.calls) == 1
+    budget = client.get(f"/api/v1/routes/{ROUTE}/usage").json()["budget"]
+    assert (budget["max_usd"], budget["period"], budget["exhausted"]) == (0.01, "day", True)
+    assert budget["spent_usd"] > 0.01
+
+
+def test_guardrails_mask_and_block_over_http_and_store_nothing_they_caught(client, stub):
+    first = _release(client)
+    _promote(client, first)
+    _gateway(
+        client,
+        guardrails={
+            "patterns": [
+                {"name": "email", "action": "mask"},
+                {
+                    "name": "aws_access_key",
+                    "action": "block",
+                    "applies_to": ["input", "output"],
+                },
+            ]
+        },
+    )
+
+    masked = _invoke(client, {"ticket_text": "ana@example.com sees a blank page"})
+    blocked = _invoke(client, {"ticket_text": f"our key {AWS_KEY} leaked"})
+
+    assert masked.status_code == 200, masked.text
+    assert masked.json()["masked"] == {"input": ["email"], "output": []}
+    assert "ana@example.com" not in json.dumps(stub.calls[-1][1])
+    assert blocked.status_code == 422
+    error = blocked.json()["error"]
+    assert (error["code"], error["details"]["pattern"], error["details"]["side"]) == (
+        "guardrail_blocked",
+        "aws_access_key",
+        "input",
+    )
+    assert AWS_KEY not in blocked.text
+    assert len(stub.calls) == 1  # the blocked call was never sent
+    stored = _stored_traces()
+    assert "ana@example.com" not in stored and AWS_KEY not in stored
+    usage = client.get(f"/api/v1/hallmarks/{first}/usage?window=1h").json()
+    assert (usage["calls"], usage["errors"], usage["blocked"], usage["masked"]) == (2, 0, 1, 1)

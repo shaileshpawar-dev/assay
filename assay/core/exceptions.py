@@ -17,6 +17,8 @@ class AssayError(Exception):
 
     code: str = "assay_error"
     http_status: int = 500
+    # HTTP headers the API sends with the error, such as Retry-After on a 429.
+    headers: dict[str, str] | None = None
 
     def __init__(self, message: str, **details: Any) -> None:
         super().__init__(message)
@@ -282,6 +284,29 @@ class SigningError(AssayError):
 
     code = "signing_key_error"
     http_status = 500
+
+
+# --------------------------------------------------------------------------- #
+# The governed gateway (Phase 3, docs/gateway.md)
+# --------------------------------------------------------------------------- #
+class BudgetExceededError(AssayError):
+    """The route has spent its budget for the period; calls resume when the
+    period ends, which ``Retry-After`` gives in seconds."""
+
+    code = "budget_exceeded"
+    http_status = 429
+
+    def __init__(self, message: str, *, retry_after_seconds: int, **details: Any) -> None:
+        super().__init__(message, retry_after_seconds=retry_after_seconds, **details)
+        self.headers = {"Retry-After": str(retry_after_seconds)}
+
+
+class GuardrailBlockedError(AssayError):
+    """A guardrail of the policy in force blocked the call. It names the pattern
+    and the side it was found on, never the text it matched."""
+
+    code = "guardrail_blocked"
+    http_status = 422
 
 
 # --------------------------------------------------------------------------- #

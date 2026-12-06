@@ -15,25 +15,42 @@ was made under. Five sections:
     what a route does when its hallmark goes stale, and how long a hallmark
     lasts (Phase 2, docs/hallmarks.md);
 ``prompts``
-    the evidence a prompt hallmark needs (Phase 2).
+    the evidence a prompt hallmark needs (Phase 2);
+``gateway``
+    how calls through prompt routes are run: the SLOs a canary must hold, a
+    budget per route, a cap on ``max_tokens``, and guardrails (Phase 3,
+    docs/gateway.md). It governs calls, not decisions: a change to it applies
+    from the next call and stales no hallmark (:meth:`Policy.decision_content`).
 
 The gate reads one policy -- the newest version of the policy named
 ``default`` -- in place of the profile's ``approval:`` block (see
 :mod:`assay.policy.active`). Policies registered before a section existed are
 read with its defaults; their digests do not change, since a digest covers
-the stored record. Design: ``docs/artifacts.md`` and ``docs/hallmarks.md``.
+the stored record. A section added later is left out of the content while it
+holds only its defaults, so the digest of a policy written before it -- and of
+every profile's derived policy -- stays the same. Design:
+``docs/artifacts.md``, ``docs/hallmarks.md`` and ``docs/gateway.md``.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from assay.core.config import ApprovalConfig
 from assay.core.exceptions import PolicyError
+from assay.gateway.guardrails import BUILTIN_PATTERNS
 
 # Metrics where higher is better: the comparison requires the candidate's
 # score minus production's to reach the margin, which is meaningless for a
@@ -41,6 +58,13 @@ from assay.core.exceptions import PolicyError
 ComparisonMetric = Literal["roc_auc", "pr_auc", "f1", "precision", "recall", "accuracy"]
 
 MAX_POLICY_YAML_CHARS = 64 * 1024
+# A guardrail pattern's name: it is also its mask, upper-cased
+# (``employee_id`` masks as ``[EMPLOYEE_ID_REDACTED]``).
+GUARDRAIL_NAME = r"^[a-z][a-z0-9_]{0,39}$"
+MAX_GUARDRAIL_REGEX_CHARS = 500
+# Texts a policy's own regex is tried on: one that matches an empty string in
+# any of them would match between every two characters of a call.
+_EMPTY_MATCH_PROBES = ("", "a", "A", "0", " ", "a b", "a-0", "\n")
 
 
 class Thresholds(BaseModel):
@@ -96,6 +120,115 @@ class PromptRules(BaseModel):
     require_output_schema: bool = True
 
 
+class SloRules(BaseModel):
+    """What a canary's own calls must hold at every step of a stepped canary
+    (Phase 3, docs/gateway.md, The release controller)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    max_error_rate: float = Field(default=0.05, ge=0, le=1)
+    max_invalid_output_rate: float = Field(default=0.10, ge=0, le=1)
+    # None: not checked.
+    max_cost_per_1k_usd: float | None = Field(default=None, gt=0)
+    max_p95_latency_ms: float | None = Field(default=None, gt=0)
+    # A step with fewer calls than this proves nothing either way.
+    min_calls_per_step: int = Field(default=20, ge=1, le=100_000)
+
+
+class BudgetRules(BaseModel):
+    """What one route may spend in a period, in UTC."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    max_usd: float | None = Field(default=None, gt=0)  # None: no budget
+    period: Literal["day", "week", "month"] = "day"
+
+
+class GuardrailPattern(BaseModel):
+    """One pattern: a built-in one by its name, or a regex of the policy's own."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(pattern=GUARDRAIL_NAME)
+    regex: str | None = Field(default=None, min_length=1, max_length=MAX_GUARDRAIL_REGEX_CHARS)
+    action: Literal["mask", "block"]
+    # Where it applies: the rendered prompt (input), the answer (output), or
+    # both. Not ``on``: YAML 1.1 reads a bare ``on`` key as the boolean true.
+    applies_to: tuple[Literal["input", "output"], ...] = ("input",)
+
+    @field_validator("applies_to", mode="before")
+    @classmethod
+    def _sides(cls, value: Any) -> Any:
+        return (value,) if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def _known(self) -> GuardrailPattern:
+        if not self.applies_to or len(set(self.applies_to)) != len(self.applies_to):
+            raise ValueError("applies_to names input, output or both, each once")
+        if self.regex is None:
+            if self.name not in BUILTIN_PATTERNS:
+                raise ValueError(
+                    f"{self.name!r} is not a built-in pattern "
+                    f"({', '.join(sorted(BUILTIN_PATTERNS))}); give a regex to add one"
+                )
+            return self
+        if self.name in BUILTIN_PATTERNS:
+            raise ValueError(
+                f"{self.name!r} is a built-in pattern; give your own pattern another name"
+            )
+        try:
+            compiled = re.compile(self.regex)
+        except re.error as exc:
+            raise ValueError(f"the regex does not compile: {exc}") from None
+        if any(
+            hit.end() == hit.start()
+            for probe in _EMPTY_MATCH_PROBES
+            for hit in compiled.finditer(probe)
+        ):
+            raise ValueError("the regex matches an empty string, so it would match everywhere")
+        return self
+
+
+class GuardrailRules(BaseModel):
+    """The patterns calls are screened with, and words that block a call."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    patterns: tuple[GuardrailPattern, ...] = Field(default=(), max_length=50)
+    blocked_words: tuple[str, ...] = Field(default=(), max_length=200)
+
+    @model_validator(mode="after")
+    def _unique(self) -> GuardrailRules:
+        names = [pattern.name for pattern in self.patterns]
+        if len(set(names)) != len(names):
+            raise ValueError("each pattern is named once")
+        for word in self.blocked_words:
+            if not 1 <= len(word) <= 100 or word != word.strip():
+                raise ValueError(
+                    "a blocked word is 1 to 100 characters, with no spaces around it"
+                )
+        return self
+
+
+class GatewayRules(BaseModel):
+    """How calls through prompt routes are run (Phase 3, docs/gateway.md,
+    Policy): the SLOs a canary must hold, a budget per route, a cap on every
+    call's ``max_tokens``, and guardrails. It governs calls, not decisions."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    slo: SloRules = Field(default_factory=SloRules)
+    budget: BudgetRules = Field(default_factory=BudgetRules)
+    max_tokens: int | None = Field(default=None, ge=1, le=1_000_000)
+    guardrails: GuardrailRules = Field(default_factory=GuardrailRules)
+
+    def at_defaults(self) -> bool:
+        return self.model_dump(mode="json") == _DEFAULT_GATEWAY
+
+
+_DEFAULT_GATEWAY = GatewayRules().model_dump(mode="json")
+
+
 class Policy(BaseModel):
     """One policy version's content."""
 
@@ -106,10 +239,25 @@ class Policy(BaseModel):
     approval: ApprovalRules = Field(default_factory=ApprovalRules)
     release: ReleaseRules = Field(default_factory=ReleaseRules)
     prompts: PromptRules = Field(default_factory=PromptRules)
+    gateway: GatewayRules = Field(default_factory=GatewayRules)
 
     def content(self) -> dict[str, Any]:
-        """The content its digest covers: every field, defaults filled in."""
-        return self.model_dump(mode="json")
+        """The content its digest covers: every field, defaults filled in --
+        except the ``gateway`` section while all of it holds its defaults, so a
+        policy written before the section existed keeps its digest."""
+        content = self.model_dump(mode="json")
+        if self.gateway.at_defaults():
+            del content["gateway"]
+        return content
+
+    def decision_content(self) -> dict[str, Any]:
+        """The rules a release decision is held to: the content without the
+        ``gateway`` section. A hallmark binds the policy in force by these
+        (:func:`assay.release.dependencies.check_policy`), so changing a budget
+        or a guardrail applies from the next call and re-decides nothing."""
+        content = self.model_dump(mode="json")
+        del content["gateway"]
+        return content
 
     def to_yaml(self) -> str:
         return yaml.safe_dump(self.content(), sort_keys=True, default_flow_style=False)

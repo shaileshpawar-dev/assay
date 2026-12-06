@@ -64,6 +64,10 @@ def list_policies() -> dict[str, Any]:
             "content": active.policy.content(),
             "yaml": active.policy.to_yaml(),
             "thresholds": active.thresholds(),
+            # How calls through prompt routes are run, defaults filled in; it
+            # governs calls, not decisions (docs/gateway.md, Policy).
+            "gateway": active.policy.gateway.model_dump(mode="json"),
+            "decision_digest": active.decision_digest,
         },
         "policies": [
             {

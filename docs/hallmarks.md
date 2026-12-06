@@ -297,7 +297,7 @@ Each hallmark records what it was decided on:
 | Dependency | Holds while |
 |---|---|
 | the artifact | its record still hashes to its digest, and a model's file still hashes to its recorded SHA-256 |
-| the policy | the policy in force for the scope is the one the hallmark names |
+| the policy | the policy in force for the scope has the decision rules of the one the hallmark names |
 | each golden set | the newest version of that name is the one the hallmark names |
 | the upstream (prompts) | the route still calls the endpoint the hallmark names, and that endpoint still names the same model |
 | its age | it is younger than the policy's `max_age_days`, if set |
@@ -305,7 +305,11 @@ Each hallmark records what it was decided on:
 
 Golden sets and policies are bound by name: a golden set re-versioned after
 evaluation, or a new policy version, means the hallmark's evidence is no
-longer the current measure. The artifact is bound to its exact version:
+longer the current measure. A policy version that changes only its `gateway`
+section (Phase 3: budgets, guardrails, SLOs and the `max_tokens` cap) is not
+a new measure: that section governs calls, not decisions, so the hallmark
+holds ([gateway.md](gateway.md#policy-slos-budgets-and-guardrails)). The
+artifact is bound to its exact version:
 registering a new version under a served name changes nothing, because routes
 point at hallmarks, not names.
 
@@ -508,7 +512,7 @@ at any OpenAI-compatible server (Ollama, vLLM, LiteLLM).
 | `GET /api/v1/routes`, `GET /api/v1/routes/{route}` | viewer | Routes, with their hallmarks and history |
 | `POST /api/v1/routes/{route}/promote` | engineer | Move a route to a hallmark. A model route: a deployment job (202). A prompt route: `direct`, `canary` with `weight`, or `shadow`, moved at once (200) |
 | `POST /api/v1/routes/{route}/rollback` | engineer | Return the route to its previous valid hallmark |
-| `POST /api/v1/invoke/{route}` | engineer | Render the hallmarked prompt and call its upstream: 200 with `valid`; 404 `route_not_found`; 409 `no_valid_hallmark` or `hallmark_stale`; 422 `prompt_render_failed`; 502 `upstream_failed` |
+| `POST /api/v1/invoke/{route}` | engineer | Render the hallmarked prompt and call its upstream: 200 with `valid`; 404 `route_not_found`; 409 `no_valid_hallmark` or `hallmark_stale`; 422 `prompt_render_failed`, or `guardrail_blocked` (Phase 3); 429 `budget_exceeded` with `Retry-After` (Phase 3); 502 `upstream_failed` |
 | `GET /api/v1/resolve/{route}?key=` | viewer | Where a split key lands, and whether it would be served |
 | `GET /api/v1/audit/verify` | viewer | Verify the audit hash chain |
 
@@ -581,8 +585,15 @@ a finished phase is left open. CI runs them as their own lane.
 | B14 | Registry fallback when nothing is deployed | Production-only fallback, under a hallmark | 2 | `test_b14_the_registry_fallback_serves_only_under_a_production_hallmark` |
 | B15 | Swap the model file behind a hallmark | The file's hash is checked before it is loaded | 2 | `test_b15_a_model_file_swapped_behind_its_hallmark_is_never_loaded` |
 | B16 | Edit a hallmark's record to cover another artifact | Verification compares the record with the signed body | 2 | `test_b16_a_hallmark_record_edited_to_cover_another_artifact_fails` |
+| B17 | Add or edit a gateway deployment behind Assay's back | Reconcile restores it, and audits the repair | 3 | open |
+| B18 | Grant a key access to governed model groups outside Assay | The scoping check reports it (`gateway.scope_breach`) | 3 | open |
+| B19 | Spend past a route's budget | Refused with `budget_exceeded` until the period resets | 3 | `test_b19_a_route_past_its_budget_is_refused_until_the_period_resets` |
+| B20 | Let a canary that breaks its SLOs reach 100% | Withdrawn at the step that broke them | 3 | open |
+| B21 | Send a secret or a card number upstream in a call | Blocked or masked by the policy's guardrails, and never stored | 3 | `test_b21_a_secret_in_a_call_is_blocked_before_it_is_sent_and_never_stored` |
 
-B15 and B16 are additions to the blueprint's matrix.
+B15 and B16 are additions to the blueprint's matrix. B17 to B21 are Phase 3's
+([gateway.md](gateway.md#bypass-matrix-additions)): paths around the rules a
+call is held to, rather than to live traffic itself.
 
 ## Tests
 

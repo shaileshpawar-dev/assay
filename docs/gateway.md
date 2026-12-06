@@ -110,9 +110,13 @@ id, so a trace can be matched with LiteLLM's spend log.
   from one minute to 90 days; `24h` by default. Anything else is refused with
   `invalid_window`.
 - **The rates.** The error rate is over every live call; the invalid-output
-  rate is over the calls that answered, since a failed call has no output to
-  check. Cost per 1,000 calls counts failed calls too. A hallmark with no
-  calls has no rates, rather than rates of zero.
+  rate is over the answers that were checked, since a failed call has no
+  output to check and a blocked one is never checked. Cost per 1,000 calls
+  counts failed and blocked calls too. A hallmark with no calls has no
+  rates, rather than rates of zero.
+- **Guardrails.** `blocked` counts the calls the policy's guardrails blocked,
+  and `masked` those they masked part of. A blocked call is not an error: it
+  is counted apart (see [Policy](#policy-slos-budgets-and-guardrails)).
 - **Percentiles** are by nearest rank, over the calls that answered.
 - **A route's usage** covers every hallmark the route names, and every one
   that served on it in the window but is no longer named (`former`): a
@@ -206,9 +210,9 @@ gateway:
   max_tokens: null           # a cap on every call's max_tokens
   guardrails:
     patterns:                # built in, no external service
-      - {name: email, action: mask, on: input}
-      - {name: aws_access_key, action: block, on: [input, output]}
-      - {regex: "EMP-[0-9]{6}", name: employee_id, action: mask, on: input}
+      - {name: email, action: mask, applies_to: input}
+      - {name: aws_access_key, action: block, applies_to: [input, output]}
+      - {regex: "EMP-[0-9]{6}", name: employee_id, action: mask, applies_to: input}
     blocked_words: []
 ```
 
@@ -216,14 +220,40 @@ gateway:
 covers its content with defaults filled in. The `gateway` section is left out
 of that content while every field in it holds its default, so every Phase 2
 policy keeps its digest and no hallmark is decided again on upgrade. A test
-pins the digest of every profile's derived policy.
+pins the digest of every profile's derived policy, and of the example policy.
+
+**It governs calls, not decisions.** A hallmark is bound to the policy in
+force (Phase 2), so without more, any new policy version would decide every
+hallmark again: a budget edit would supersede every hallmark on every route,
+and restart their usage under new ids. A hallmark is therefore bound to the
+policy's *decision digest*: the digest of its content without the `gateway`
+section. The policy check holds when the full digests match, or when the
+decision digests do. For a registered policy, the hallmark's decision digest
+is read back from the record it names, which must still bear the digest the
+hallmark recorded; a policy derived from a profile has no gateway section,
+so its digest is its decision digest. The section in force is read on every
+call, so a change applies from the next call, and stales nothing.
+`GET /api/v1/policies` shows the section in force, defaults filled in, with
+the decision digest; so does the Gates page.
 
 **Budgets.** Under `direct`, a call is refused with `budget_exceeded` (429,
-with `Retry-After` until the window resets) once the route's cost in the
-current window reaches `max_usd`. Shadows count against the route's budget:
-they cost the same. Under `litellm`, the route's budget is a LiteLLM tag
-budget (`assay-route:<route>`, `max_budget`, `budget_duration`), and
-LiteLLM's 422 `budget_exceeded` is reported the same way.
+with `Retry-After` until the period resets) once the route's cost in the
+current period reaches `max_usd`. The period is in UTC: a day from midnight,
+a week from Monday, a month from the 1st. Shadows count against the route's
+budget, since they cost the same, and a shadow past it is not called. A
+refused call is not traced: nothing was called. The budget is checked before
+each call, not reserved, so calls that start together can each start under
+it, and a route can end over it by what those calls cost. A route's usage
+(`GET /api/v1/routes/{route}/usage`, `assay routes usage`, the Routes page)
+shows what it has spent of its budget and when the period resets. Under
+`litellm`, the route's budget is a LiteLLM tag budget
+(`assay-route:<route>`, `max_budget`, `budget_duration`), and LiteLLM's 422
+`budget_exceeded` is reported the same way.
+
+**`max_tokens`.** Every call's `max_tokens` is held to the cap: the cap where
+the prompt version asks for none or for more, else the version's own. The
+prompt's digest does not change, since the cap is applied per call, and the
+trace records the value sent.
 
 **Guardrails.** The built-in patterns are the ones LiteLLM's content filter
 ships (`email`, `us_phone`, `us_ssn`, `visa`, `mastercard`, `amex`,
@@ -233,6 +263,24 @@ the output check (output); `block` refuses the call with `guardrail_blocked`
 (422) and names the pattern, never the matched text. Under `litellm`, the
 same rules are rendered as a `litellm_content_filter` guardrail. A pure
 function renders them, and its output is checked against a fixture.
+
+- Each pattern says what it `applies_to`: `input`, `output` or both;
+  `input` by default. (Not `on`: YAML reads a bare `on` key as `true`.)
+- Blocks are looked for first, so a blocked text is never half masked; masks
+  then apply in the policy's order. A card pattern's match must also pass
+  the Luhn checksum, so an order number of the right length is not taken for
+  a card. `blocked_words` block on either side: whole words, in any case.
+- The input is the rendered prompt, system prompt included, screened before
+  anything is sent. The output is screened before the output check, so the
+  schema check and the caller both see the masked answer. A call blocked on
+  its input was never sent; one blocked on its output was, and its cost
+  counts.
+- A blocked call is traced with status `blocked`, the pattern's name
+  (`guardrail`: `blocked:<name>`) and no prompt or answer text; a masked one
+  stores only the masked text (`masked:<name>,...`).
+- A policy's own regex must compile, and is refused if it can match an empty
+  string, which would match between every two characters. Policies are
+  registered by approvers, and every registration is audited.
 
 ## Under LiteLLM
 
@@ -318,10 +366,15 @@ key-scoping gate item is ticked only after they pass there.
 | Row | Bypass | Closed by |
 |---|---|---|
 | B17 | A gateway deployment added or edited behind Assay's back | Reconcile restores it, and audits the repair |
-| B18 | A team key calls a governed model group directly | The gateway refuses it; the scoping check reports any key that could |
+| B18 | A key granted access to governed model groups outside Assay | The scoping check reports it (`gateway.scope_breach`) |
 | B19 | A route spends past its budget | Refused with `budget_exceeded` |
 | B20 | A canary that breaks its SLOs reaches 100% | Withdrawn at the step that broke them |
 | B21 | A call carries a secret or a card number upstream | Blocked or masked by the policy's guardrails |
+
+The rows are in [the bypass matrix](hallmarks.md#bypass-matrix) with the
+rest, each closed by a named test as its step lands: B19 and B21 in step 4.
+A team key calling a governed model group directly is B07, closed by key
+scoping.
 
 ## Steps
 

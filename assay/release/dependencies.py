@@ -3,7 +3,7 @@
 | Dependency | Holds while |
 |---|---|
 | the artifact | its record still hashes to its digest (and, checked deeply, a model's file still hashes to its recorded SHA-256) |
-| the policy | the policy in force for the scope is the one the hallmark names |
+| the policy | the policy in force for the scope has the decision rules of the one the hallmark names |
 | each golden set | the newest version of that name is the one the hallmark names |
 | the upstream | the configured endpoint still names the model the hallmark names |
 | its age | it has not passed its ``expires_at`` |
@@ -11,7 +11,10 @@
 The artifact is bound to its exact version, so a new version under a served
 name changes nothing. Evidence and policies are bound by name, so a
 re-versioned golden set or a new policy version means the evidence is no
-longer the current measure.
+longer the current measure. A policy is compared by its decision rules: a
+new version that changes only its ``gateway`` section -- budgets, guardrails,
+SLOs, the ``max_tokens`` cap -- governs calls from the next one on, and stales
+nothing (Phase 3, docs/gateway.md, Policy).
 """
 
 from __future__ import annotations
@@ -21,9 +24,10 @@ from typing import Any
 
 from assay.core.config import Settings, get_settings
 from assay.core.digest import short
-from assay.core.exceptions import ArtifactConflictError, ConfigurationError
+from assay.core.exceptions import ArtifactConflictError, ConfigurationError, PolicyError
 from assay.core.signing import Keyring
-from assay.policy.active import ActivePolicy, active_policy
+from assay.policy.active import ActivePolicy, active_policy, decision_digest
+from assay.policy.spec import parse_policy
 from assay.registry.artifacts import ArtifactKind, ArtifactRepository
 from assay.release.hallmarks import (
     ArtifactRef,
@@ -187,10 +191,43 @@ def check_policy(
             if current.source == "registered"
             else "the policy derived from the profile"
         )
-        detail = f"the policy in force is now {where} ({short(current.digest)})"
+        if decided_under(policy, repository) == active.decision_digest:
+            holds = True
+            detail = (
+                f"the policy in force is now {where}; only its gateway section differs, "
+                "and that governs calls, not decisions"
+            )
+        else:
+            detail = f"the policy in force is now {where} ({short(current.digest)})"
     return DependencyCheck(
         "policy", name, policy.version, policy.digest, current.digest, "current", holds, detail
     )
+
+
+def decided_under(policy: PolicyReference, repository: ArtifactRepository) -> str | None:
+    """The decision digest of the policy a hallmark names: the digest of its
+    rules without the ``gateway`` section. None when its record is missing or
+    no longer bears the digest the hallmark names -- then only the full digest
+    can match.
+
+    A policy derived from approval thresholds has no gateway section, so its
+    digest is its decision digest; a registered one is read back from its
+    record.
+    """
+    if policy.source != "registered":
+        return policy.digest
+    if policy.name is None or policy.version is None:
+        return None
+    try:
+        record = repository.find(ArtifactKind.POLICY, policy.name, policy.version)
+    except Exception:  # an unreadable record cannot vouch for anything
+        return None
+    if record is None or record.digest != policy.digest or not record.verify():
+        return None
+    try:
+        return decision_digest(parse_policy(record.content))
+    except PolicyError:
+        return None
 
 
 def check_evidence(item: EvidenceRef, repository: ArtifactRepository) -> DependencyCheck:

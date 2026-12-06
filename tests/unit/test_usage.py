@@ -45,6 +45,7 @@ def _call(
     valid=True,
     ttft=None,
     route="support/summary",
+    guardrail=None,
 ):
     return traces.record(
         request_id="req",
@@ -59,6 +60,7 @@ def _call(
         variant=variant,
         output_valid=valid if status == "ok" else None,
         ttft_ms=ttft,
+        guardrail=guardrail,
     )
 
 
@@ -85,6 +87,25 @@ def test_usage_counts_one_hallmarks_live_calls(traces):
     assert (usage.ttft_p50_ms, usage.ttft_p95_ms) == (None, None)
     assert (usage.shadow_calls, usage.shadow_cost_usd) == (1, 0.5)
     assert (usage.input_tokens, usage.output_tokens) == (100, 50)
+
+
+def test_guardrail_blocks_and_masks_are_counted_apart_from_errors(traces):
+    """Phase 3 (docs/gateway.md, Policy): a blocked call is neither an error
+    nor an answer to check; a masked one answered as usual."""
+    for _ in range(3):
+        _call(traces)
+    _call(traces, valid=False, guardrail="masked:email")
+    _call(traces, status="blocked", guardrail="blocked:aws_access_key")
+    _call(traces, status="error")
+
+    usage = usage_in_window(HM, "1h")
+
+    assert (usage.calls, usage.errors, usage.blocked, usage.masked) == (6, 1, 1, 1)
+    assert usage.error_rate == round(1 / 6, 5)
+    # Invalid outputs are over the four answers that were checked.
+    assert (usage.invalid_outputs, usage.invalid_output_rate) == (1, 0.25)
+    # A blocked call took no latency sample.
+    assert usage.latency_p95_ms == 10.0
 
 
 def test_time_to_first_token_is_read_where_calls_streamed(traces):

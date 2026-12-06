@@ -27,7 +27,7 @@ from assay.core.logging import get_logger
 
 logger = get_logger(__name__)
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
@@ -527,6 +527,9 @@ COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("llm_traces", "variant", "TEXT"),
     ("llm_traces", "output_valid", "INTEGER"),
     ("llm_traces", "ttft_ms", "REAL"),
+    # v7: what the policy's guardrails did to the call (docs/gateway.md):
+    # ``masked:<pattern>,...`` or ``blocked:<pattern>``; NULL when nothing.
+    ("llm_traces", "guardrail", "TEXT"),
 )
 
 # Statements that need the migrated columns, run after them. Dialect-neutral,

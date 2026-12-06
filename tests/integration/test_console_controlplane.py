@@ -420,6 +420,28 @@ def test_prompt_hallmarks_and_routes_show_their_usage(api_client):
         assert "wireUsageWindow()" in _page_source(body, page), page
 
 
+def test_usage_shows_guardrails_and_the_routes_budget(api_client):
+    """Phase 3 (docs/gateway.md, Policy): blocked and masked calls are shown
+    apart from errors, a route shows its spend against the policy's budget, an
+    answer says what was masked, and the Gates page shows the gateway section."""
+    body = _joined(api_client)
+    shown = _function_source(body, "function usageKpis(") + _function_source(
+        body, "function usageTable("
+    )
+    for figure in ("blocked", "masked"):
+        assert figure in shown, figure
+    budget = _function_source(body, "function budgetNote(")
+    for field in ("spent_usd", "max_usd", "period", "resets_at", "exhausted"):
+        assert field in budget, field
+    assert "budgetNote(d.budget)" in _function_source(body, "async function routeDetail(")
+    assert "maskedNote(body.masked)" in _function_source(body, "function invokeResult(")
+    assert "gatewayNote(active.gateway)" in _function_source(body, "function gatePolicyCard(")
+
+    active = api_client.get("/api/v1/policies").json()["active"]
+    assert active["gateway"]["budget"] == {"max_usd": None, "period": "day"}
+    assert active["decision_digest"] == active["digest"]  # the profile's: no gateway section
+
+
 def test_what_may_serve_is_read_from_hallmarks_not_the_registry_stage(api_client):
     """The release guard reads hallmarks; the registry stage is a compatibility view.
 

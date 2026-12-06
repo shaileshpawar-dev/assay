@@ -19,6 +19,7 @@ from assay.api.routes.deployments import submit_deployment
 from assay.api.security import request_actor
 from assay.core.exceptions import HallmarkError, PromotionRefusedError
 from assay.deployment.manager import get_deployment_manager
+from assay.gateway.budgets import budget_view
 from assay.release.guard import hallmark_problem
 from assay.release.hallmarks import get_hallmark_store
 from assay.release.promotion import PromptRoutes
@@ -175,9 +176,15 @@ def route_usage(
 ) -> dict[str, Any]:
     """Every hallmark the route names -- current, canary, shadow and previous --
     and every one that served on it in the ``window`` (``30m``, ``24h``, ``7d``)
-    but is no longer named, all over the same window."""
+    but is no longer named, all over the same window; and, where the policy
+    gives routes a budget, what the route has spent of it this period."""
     found = get_route_store().get(route)
-    return {"route": found.name, "window": window, "hallmarks": usage_on_route(found, window)}
+    return {
+        "route": found.name,
+        "window": window,
+        "hallmarks": usage_on_route(found, window),
+        "budget": budget_view(found.name),
+    }
 
 
 @router.get("/{route:path}", summary="One route, its hallmarks and its history")
