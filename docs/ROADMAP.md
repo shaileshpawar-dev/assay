@@ -76,7 +76,7 @@ Design: [hallmarks.md](hallmarks.md).
 - [ ] Every serving path resolves through a valid hallmark: prediction, pins, the registry fallback and invoke
 - [ ] Staleness engine, with the policy's `on_stale`: fallback or refuse
 - [ ] `POST /api/v1/invoke/{route}` serves prompt routes from an OpenAI-compatible endpoint
-- [ ] Hash-chained audit log, with verification
+- [x] Hash-chained audit log, with verification
 - [ ] Every bypass-matrix row closed so far has a passing named test
 - [ ] Editing a prompt behind a live route triggers fallback or refusal, per policy
 - [ ] A tampered hallmark or audit event fails verification

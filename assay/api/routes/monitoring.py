@@ -200,3 +200,17 @@ def audit_log(limit: int = Query(default=100, le=1000), action: str | None = Non
 
     entries = get_audit_log().recent(limit, action)
     return {"count": len(entries), "entries": entries}
+
+
+@router.get("/api/v1/audit/verify", summary="Verify the audit log's hash chain")
+def audit_verify() -> dict:
+    """Walk the chain and report the first event that does not fit.
+
+    ``ok`` is false when an event was edited, deleted or reordered, or when an
+    event has no place in the chain. A rewritten tail -- every hash after an
+    edit recomputed -- passes; compare ``head_hash`` with the head the log
+    store recorded to catch that.
+    """
+    from assay.core.audit import get_audit_log
+
+    return get_audit_log().verify().as_dict()

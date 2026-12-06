@@ -27,7 +27,7 @@ from assay.core.logging import get_logger
 
 logger = get_logger(__name__)
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
@@ -424,6 +424,22 @@ COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("training_runs", "positive_label", "TEXT"),
     # v4: the policy each gate decision was made under (name, version, digest).
     ("gate_decisions", "policy", "TEXT"),
+    # v5: the audit hash chain (docs/hallmarks.md): each event's place in the
+    # chain, the hash it follows, its own hash, and -- for release-control
+    # events -- the state before and after and the hallmark involved.
+    ("audit_log", "seq", "INTEGER"),
+    ("audit_log", "prev_hash", "TEXT"),
+    ("audit_log", "hash", "TEXT"),
+    ("audit_log", "state_before", "TEXT"),
+    ("audit_log", "state_after", "TEXT"),
+    ("audit_log", "hallmark_id", "TEXT"),
+)
+
+# Statements that need the migrated columns, run after them. Dialect-neutral,
+# like PORTABLE_SCHEMA_STATEMENTS.
+POST_MIGRATION_STATEMENTS: tuple[str, ...] = (
+    # One event per place in the chain: two writers can never fork it.
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_audit_log_seq ON audit_log (seq)",
 )
 
 
@@ -463,11 +479,21 @@ class Database:
             for statement in (*SCHEMA_STATEMENTS, *PORTABLE_SCHEMA_STATEMENTS):
                 conn.execute(statement)
             self._migrate_columns(conn)
+            for statement in POST_MIGRATION_STATEMENTS:
+                conn.execute(statement)
             conn.execute(
                 "INSERT INTO schema_meta (key, value) VALUES ('schema_version', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (str(SCHEMA_VERSION),),
             )
+            # Audit events written before the chain existed join it once, in
+            # the order they were written (imported here: the chain module
+            # hashes with assay.core.digest, which must not import this one).
+            from assay.core.audit_chain import chain_unchained
+
+            chained = chain_unchained(conn)
+            if chained:
+                logger.info("database.audit_events_chained", extra={"events": chained})
         logger.debug(
             "database.ready", extra={"db_path": str(self.path), "schema": SCHEMA_VERSION}
         )
@@ -504,12 +530,21 @@ class Database:
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
+        """One write transaction, holding the database's write lock.
+
+        Re-entrant: inside a transaction this thread already holds, it joins
+        that one, so a change and the audit event recording it commit or roll
+        back together.
+        """
         with self._write_lock:
             conn = self.connection
+            if conn.in_transaction:
+                yield conn
+                return
             conn.execute("BEGIN IMMEDIATE")
             try:
                 yield conn
-            except Exception:
+            except BaseException:
                 conn.execute("ROLLBACK")
                 raise
             else:

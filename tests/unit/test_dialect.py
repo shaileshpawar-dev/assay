@@ -12,7 +12,8 @@ import re
 
 import pytest
 
-from assay.core.db import PORTABLE_SCHEMA_STATEMENTS
+from assay.core.audit_chain import AUDIT_CHAIN_SQL
+from assay.core.db import PORTABLE_SCHEMA_STATEMENTS, POST_MIGRATION_STATEMENTS
 from assay.registry.artifacts import REPOSITORY_SQL
 
 # What SQLite accepts and Postgres does not (or reads differently).
@@ -30,7 +31,12 @@ SQLITE_ONLY = {
     "WITHOUT ROWID or STRICT tables": r"\bWITHOUT\s+ROWID\b|\)\s*STRICT\b",
 }
 
-STATEMENTS = [*PORTABLE_SCHEMA_STATEMENTS, *REPOSITORY_SQL]
+STATEMENTS = [
+    *PORTABLE_SCHEMA_STATEMENTS,
+    *POST_MIGRATION_STATEMENTS,
+    *REPOSITORY_SQL,
+    *AUDIT_CHAIN_SQL,
+]
 
 
 def violations(sql: str) -> list[str]:

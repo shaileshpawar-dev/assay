@@ -30,8 +30,8 @@ from typing import Any
 CANONICAL_VERSION = "v1"
 DIGEST_PREFIX = "sha256:"
 
-# Every domain a digest may be computed in. Artifact kinds, plus the parts of an
-# artifact that carry a digest of their own.
+# Every domain a digest may be computed in: artifact kinds, the parts of an
+# artifact that carry a digest of their own, and the audit chain's events.
 DOMAINS = frozenset(
     {
         "model",
@@ -41,6 +41,7 @@ DOMAINS = frozenset(
         "policy",
         "endpoint_config",
         "judge",
+        "audit",
     }
 )
 

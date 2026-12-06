@@ -787,6 +787,29 @@ def cmd_policies_show(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# audit
+# --------------------------------------------------------------------------- #
+def cmd_audit_verify(args: argparse.Namespace) -> int:
+    from assay.core.audit import get_audit_log
+
+    report = get_audit_log().verify()
+    if args.json:
+        _out(report.as_dict(), as_json=True)
+        return 0 if report.ok else 1
+    if report.broken_seq is not None:
+        print(f"BROKEN at event {report.broken_seq} (row {report.broken_id}): {report.reason}")
+        print(f"  the first {report.events} event(s) verify")
+        return 1
+    head = f"head {report.head_seq} {report.head_hash}" if report.head_seq else "empty"
+    print(f"{report.events} event(s) verify; {head}")
+    if not report.ok:
+        print(f"NOT OK: {report.reason}")
+        return 1
+    print("compare the head with the last audit line your log store kept")
+    return 0
+
+
+# --------------------------------------------------------------------------- #
 # parser
 # --------------------------------------------------------------------------- #
 def build_parser() -> argparse.ArgumentParser:
@@ -973,6 +996,14 @@ def build_parser() -> argparse.ArgumentParser:
         "name", nargs="?", help="a registered policy's name; default: the gate's"
     )
     pshow.set_defaults(func=cmd_policies_show)
+
+    # audit
+    audit = sub.add_parser("audit", help="the hash-chained audit log")
+    audit_sub = audit.add_subparsers(dest="subcommand", required=True)
+    averify = audit_sub.add_parser(
+        "verify", help="walk the hash chain; exit 1 at the first event that does not fit"
+    )
+    averify.set_defaults(func=cmd_audit_verify)
 
     # meta
     status = sub.add_parser("status", help="platform status summary")
