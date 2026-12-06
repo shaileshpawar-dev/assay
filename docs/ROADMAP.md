@@ -32,8 +32,8 @@ Every phase must keep these true.
 | Phase | Outcome | Gate | Status |
 |---|---|---|---|
 | 0 | Stabilise and rename: green CI, honest docs, roles-based auth, the name Assay | 10 CI jobs green; writes need a key | In progress |
-| 1 | Unified artifacts and policies: one registry for models, prompts, endpoint configs, judges and golden sets, content-addressed; policies as versioned code | Digest property tests pass | In progress |
-| 2 | Hallmarks and enforcement: signed decisions, routes owned by Assay, staleness, prompt invoke path | Every bypass-matrix row closed by a test | In progress |
+| 1 | Unified artifacts and policies: one registry for models, prompts, endpoint configs, judges and golden sets, content-addressed; policies as versioned code | Digest property tests pass | Gate met locally, not merged |
+| 2 | Hallmarks and enforcement: signed decisions, routes owned by Assay, staleness, prompt invoke path | Every bypass-matrix row closed by a test | Gate met locally, not merged |
 | 3 | Governed gateway: LiteLLM as the data plane, hallmark-driven canary and shadow, budgets, guardrails | Auto-rollback on an injected breach | Planned |
 | 4 | Golden sets and paired evaluation: bootstrap intervals, minimum detectable effect, refusal on noise | Type-I ≤ 5% and power ≥ 80% in simulation | Planned |
 | 5 | Calibrated judges: agreement with human labels (English and Japanese) as a gate precondition | An uncalibrated judge cannot gate | Planned |
@@ -80,6 +80,8 @@ Design: [hallmarks.md](hallmarks.md).
 - [x] Every bypass-matrix row closed so far has a passing named test
 - [x] Editing a prompt behind a live route triggers fallback or refusal, per policy
 - [x] A tampered hallmark or audit event fails verification
+- [x] The console decides what may serve from hallmarks, with Hallmarks and Routes pages and the audit chain's verdict
+- [x] A local run, end to end: train, hallmark, deploy, a prompt route invoked through the stub, a canary, and a revoked canary withdrawn, its share back on the current hallmark (`scripts/release_smoke.py` in CI)
 
 ## Out of scope
 

@@ -444,6 +444,55 @@ out of the database's reach.
 Events written before Phase 2 are chained once, in order, when the database is
 upgraded. They are tamper-evident from that moment on, not before.
 
+## Console
+
+The console reads what may serve from hallmarks, as the release guard does.
+The registry stage is shown beside them, but decides nothing.
+
+- **Hallmarks** (Govern) lists every hallmark, filtered by status and kind.
+  A hallmark's page shows the API's own verification: whether it serves, its
+  signature, its record against the signed body, and each dependency as
+  decided and as it is now. It also shows the checks and the signed body,
+  with approve and reject for a pending hallmark and revoke for a valid one.
+  These are the same endpoints and roles as for any caller: approving needs an
+  approver who is not the author.
+- **Routes** (Serve) shows each route's traffic split and shadows, the
+  hallmarks it names and why any of them would not serve, and its history.
+  Every route can be rolled back. A prompt route can also be promoted
+  (direct, canary at a share, or shadow), and has an invoke playground that
+  calls the route as a caller would. "Where does this key land?" asks
+  `GET /api/v1/resolve`.
+- **Audit** shows the hash chain's verdict and its head hash, whole on copy,
+  to compare with the copy the log store kept.
+- The Command Center's lifecycle rail, the guided workflow's approval and
+  deploy steps, and the model pages' Deploy and Shadow buttons all ask which
+  hallmarks a version holds (`GET /api/v1/hallmarks?kind=model&name=…&version=…&status=valid`;
+  the dashboard's model section carries the serving version's). A version
+  archived in the registry whose production hallmark is still valid can be
+  redeployed, since the API accepts it. A Production version with no hallmark
+  is not offered.
+
+## Running it locally
+
+`scripts/release_smoke.py` (`make release-smoke`) runs release control
+through the documented CLI once a model is deployed, for example after
+`make demo-fast`:
+
+1. The model's hallmark verifies.
+2. The example prompt and golden set are registered, the prompt gets its
+   production hallmark, and its route is promoted.
+3. The route is invoked through the stub upstream, and the answer holds to
+   the prompt's output schema.
+4. An edited prompt gets its own hallmark and goes live as a 20% canary. A
+   split key that lands on it is answered by the edited version.
+5. The canary's hallmark is revoked. The same key is answered by the first
+   version again, and the route's `current` and `previous` are unchanged.
+6. The audit chain verifies, and a staleness sweep finds nothing to change.
+
+CI's smoke job runs it after training and deploying. The stub is an echo, not
+a language model. For a route that calls a real one, point `invoke.endpoints`
+at any OpenAI-compatible server (Ollama, vLLM, LiteLLM).
+
 ## API
 
 | Endpoint | Role | Purpose |
@@ -548,6 +597,9 @@ B15 and B16 are additions to the blueprint's matrix.
 - **Bypass matrix**: one named test per closed row, and the table check.
 - **End to end**: train, hallmark, promote, predict, tamper, and watch the
   route fall back or refuse.
+- **Console**: the release pages read hallmarks, routes and the chain from the
+  API, and nothing decides deployability from a registry stage.
+- **Smoke**: `scripts/release_smoke.py`, through the CLI, in CI.
 
 ## Not in Phase 2
 

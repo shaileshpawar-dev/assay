@@ -124,13 +124,14 @@ pass (drift → retrain, with no retraining loop).
 | **Gate + approvals** | thresholds, shared-holdout champion/challenger, persisted decisions, human approve/reject with comments, pending-approval queue |
 | **Jobs** | DB-backed queue, atomic claims, concurrency limit, heartbeats + stale recovery, streamed logs, cancel, retry, idempotency keys — see [docs/jobs.md](docs/jobs.md) |
 | **Deployment** | per-model endpoints; blue/green, canary (health-gated steps), shadow, direct; automatic rollback on a failed rollout; manual rollback |
+| **Release control** | Ed25519-signed **hallmarks** for model versions and prompts; routes that move only by promote and rollback; staleness with fallback or refusal; prompt routes invoked through any OpenAI-compatible endpoint; a hash-chained audit log — see [docs/hallmarks.md](docs/hallmarks.md) |
 | **Serving** | signature-checked prediction per model, batch prediction, request ids, variant + version in every response, inference log |
 | **Feedback** | ground-truth labels per request (upsert), live quality metrics once enough labels exist |
 | **Monitoring** | Prometheus metrics, latency/error SLOs with a watchdog, alerts (log/DB/webhook/SNS) |
 | **Drift** | per-model data and prediction drift (PSI, Jensen–Shannon, KS/χ²) against the model's own training data; concept drift reported as unavailable without labels |
 | **Retraining** | triggers (drift, performance, volume, schedule) with cooldown; honest training data (base + labelled production rows + optional new dataset); shared-holdout decision; auto-deploy only where configured and never past a required human |
 | **Automation** | scheduled pass: drift scans, retraining triggers, SLO watchdog — claimed via the DB, idempotent, cannot loop |
-| **Console** | Command Center, Models (per-version evaluation, lineage, deployments, observability, audit), Jobs, Predict, Datasets, Training, AutoML, Deployments, Observability, Drift, Retraining, Artifact Registry, Approvals & Gates, Audit, Runtime, LLMOps, and a guided **New ML Project** workflow |
+| **Console** | Command Center, Models (per-version evaluation, lineage, deployments, observability, audit), Jobs, Routes, Predict, Datasets, Training, AutoML, Deployments, Observability, Drift, Retraining, Artifact Registry, Hallmarks, Approvals & Gates, Audit, Runtime, LLMOps, and a guided **New ML Project** workflow |
 | **Security** | API keys with **viewer, engineer and approver** roles (approve, reject and stage moves need an approver); anonymous read-only access for the console; keys compared in constant time, never stored by the browser and redacted from config and logs; the serving process runs as uid 10001 |
 
 ### Partially supported
@@ -199,9 +200,9 @@ a test asserts the console references no external resource.
 ```
 CONTROL   Command Center · Models · Deployments · Jobs · Incidents
 BUILD     Datasets · Training · AutoML · Experiments
-SERVE     Predict
+SERVE     Routes · Predict
 OPERATE   Observability · Drift · Retraining
-GOVERN    Artifact Registry · Approvals & Gates · Audit · Runtime
+GOVERN    Artifact Registry · Hallmarks · Approvals & Gates · Audit · Runtime
 LLMOPS    Overview · Prompts · Evaluations · Tokens & Cost · Safety
 ```
 
@@ -219,6 +220,12 @@ LLMOPS    Overview · Prompts · Evaluations · Tokens & Cost · Safety
   as pending. **Approvals & Gates** shows the policy the gate decides under,
   and every decision names the policy it was made under
   ([docs/artifacts.md](docs/artifacts.md)).
+- **Hallmarks** verifies each signed decision in place: signature, record and
+  every dependency, with approve, reject and revoke. **Routes** shows each
+  route's traffic, the hallmarks it names and its history, with rollback, and
+  for a prompt route, promotion and an invoke playground. **Audit** shows
+  whether the hash chain holds. What may deploy is read from hallmarks, never
+  from a registry stage ([docs/hallmarks.md](docs/hallmarks.md#console)).
 
 The visual language is a restrained glass surface system: translucent panels
 over a quiet background, AA contrast in light and dark, opaque panels for
@@ -294,6 +301,7 @@ schema) is still available and is what `make demo` trains.
 make setup                       # venv + dependencies
 make serve                       # API + console on :8000
 make demo                        # optional: the reference loan model, end to end
+make release-smoke               # optional, after a demo: a prompt route, hallmarked and invoked
 make up                          # optional: + MLflow, Prometheus, Grafana
 ```
 
@@ -323,15 +331,17 @@ phase, with a deprecation warning.
 
 ```bash
 make test              # unit + property + integration
+make test-bypass       # the bypass matrix (trains a model)
 make test-pipeline     # lifecycle pipelines (trains real models)
 make test-all
 ```
 
 | Suite | Tests | Covers |
 |---|---|---|
-| `tests/unit` | 527 | digests and canonical forms, immutable artifact records, the prompt-template sandbox, golden sets (licences, item schemas, split digests, tamper checks), policies (every profile decides as before under its derived policy; a registered `default` sets the bar; tampered records stop the gate), the dialect guard on new SQL, validation, signatures, serving skew, holdout comparison, jobs, drift statistics, approval, stage machine, deployment strategies, rollback, registry (including registration through an MLflow server), LLMOps, the S3 artifact store (against moto's in-process S3), rename compatibility, README claims against the configuration |
-| `tests/property` | 17 | Hypothesis: identical content always gives the same digest, one changed byte never does; a prompt template is refused at registration or renders deterministically; a golden set's item order never makes a new version, and any changed item or stored byte is caught |
-| `tests/integration` | 232 | the real FastAPI app on a real database: datasets, training, AutoML, registry, model digests at training and upload, prompt versions, golden sets, policies (YAML registration, decisions that name their policy), approvals, deployment refusals, prediction, feedback, monitoring, console contracts (including the artifact registry page and the Gates page's policy), role-based access, model upload |
+| `tests/unit` | 741 | digests and canonical forms, immutable artifact records, the prompt-template sandbox, golden sets (licences, item schemas, split digests, tamper checks), policies (every profile decides as before under its derived policy; a registered `default` sets the bar; tampered records stop the gate), the dialect guard on new SQL, validation, signatures, serving skew, holdout comparison, jobs, drift statistics, approval, stage machine, deployment strategies, rollback, registry (including registration through an MLflow server), LLMOps, the S3 artifact store (against moto's in-process S3), rename compatibility, README claims against the configuration; hallmark signing, key rotation and verification, decisions, routes, the release guard, staleness, invoke and the audit chain |
+| `tests/property` | 22 | Hypothesis: identical content always gives the same digest, one changed byte never does; a prompt template is refused at registration or renders deterministically; a golden set's item order never makes a new version, and any changed item or stored byte is caught; any change to a signed hallmark fails verification; a route's split serves each hallmark close to its weight |
+| `tests/integration` | 282 | the real FastAPI app on a real database: datasets, training, AutoML, registry, model digests at training and upload, prompt versions, golden sets, policies (YAML registration, decisions that name their policy), approvals, deployment refusals, prediction, feedback, monitoring, console contracts (including the artifact registry page and the Gates page's policy), role-based access, model upload; hallmarks, routes and invoke over HTTP (against a local stub upstream), and the release pages |
+| `tests/bypass` | 18 | the bypass matrix: one named test per closed row ([docs/hallmarks.md](docs/hallmarks.md#bypass-matrix)), and a check that the table and the tests agree |
 | `tests/pipeline` | 18 | invalid data produces no model, drift → trigger → retrain, worse-model rejection, better-model promotion, rollback, shadow |
 | `tests/e2e` | 4 | a user's own dataset through the whole lifecycle over HTTP, dataset immutability, promotion on a changed relationship, automation without loops |
 
