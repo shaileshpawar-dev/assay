@@ -79,6 +79,20 @@ Both adapters answer the same contract, and the gate items for the
 canary and for cost per 1,000 calls hold on both. The key-scoping gate item is
 a `litellm` item: it is about keys the gateway issues.
 
+**The contract** (`assay/gateway/contract.py`). Invoke hands the adapter a
+call it has already decided: the endpoint the hallmark names, the prompt as
+it is sent (masked where the guardrails mask), the version's generation
+parameters with `max_tokens` held to the cap, and the hallmark's id. The
+adapter answers with the whole reply: its text, its usage (as reported, or
+estimated and marked as such), the model, the latency and, where the answer
+streamed, the time to its first token. An adapter decides nothing:
+placement, the release guard, the budget, the guardrails, the output check
+and the trace all stay in invoke, and the trace names the adapter's provider.
+Both adapters speak the OpenAI chat-completions wire format
+(`assay/gateway/wire.py`), so they send the same request and read the same
+answer. `gateway.adapter` (`ASSAY_GATEWAY__ADAPTER`) picks the adapter, and
+admits only `direct` until the `litellm` adapter lands.
+
 Under `direct`, Assay checks the budget and guardrails at its own invoke
 boundary, as the release guard checks hallmarks. It routes nothing, balances
 nothing and issues no keys, so it is not a second gateway: the roadmap leaves

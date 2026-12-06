@@ -13,6 +13,7 @@ import time
 import httpx
 import pytest
 
+from assay.gateway.wire import HALLMARK_HEADER as INVOKE_HEADER
 from assay.llmops.stub_upstream import (
     HALLMARK_HEADER,
     MALFORMED_ANSWER,
@@ -21,7 +22,6 @@ from assay.llmops.stub_upstream import (
     events,
     reply,
 )
-from assay.release.invoke import HALLMARK_HEADER as INVOKE_HEADER
 
 HM = "hm_" + "a" * 32
 PAYLOAD = {

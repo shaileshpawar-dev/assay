@@ -463,8 +463,9 @@ def test_b19_a_route_past_its_budget_is_refused_until_the_period_resets(
 def test_b20_a_canary_that_breaks_its_slos_is_withdrawn_at_the_step_that_broke_them(
     prompt_route,
 ):
+    from assay.gateway.wire import HALLMARK_HEADER
     from assay.release.controller import WITHDRAWN, CanaryController
-    from assay.release.invoke import HALLMARK_HEADER, pick
+    from assay.release.invoke import pick
     from assay.release.routes import get_route_store
 
     _gateway(prompt_route.repo, slo={"min_calls_per_step": 5})

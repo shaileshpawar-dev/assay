@@ -27,8 +27,10 @@ from assay.core.exceptions import (
     PromptRenderError,
     UpstreamError,
 )
+from assay.gateway.contract import Call, Reply
+from assay.gateway.wire import HALLMARK_HEADER
 from assay.golden.sets import load_manifest
-from assay.llmops.prompts.spec import RenderedPrompt, parse_prompt
+from assay.llmops.prompts.spec import parse_prompt
 from assay.llmops.stub_upstream import events, reply
 from assay.policy.active import GATE_POLICY, active_policy
 from assay.registry.artifacts import ArtifactRepository
@@ -36,9 +38,7 @@ from assay.registry.kinds import register_artifact
 from assay.release.decisions import HallmarkRequest, get_decision_service
 from assay.release.dependencies import verify_fully
 from assay.release.invoke import (
-    HALLMARK_HEADER,
     InvokeService,
-    _usage,
     capped,
     checked_output,
     pick,
@@ -47,6 +47,7 @@ from assay.release.invoke import (
 )
 from assay.release.promotion import PromptRoutes
 from assay.release.routes import get_route_store
+from assay.schemas.llm import TokenUsage
 
 ROOT = Path(__file__).resolve().parents[2]
 PROMPT = yaml.safe_load((ROOT / "examples/prompts/support-summary.yaml").read_text("utf-8"))
@@ -842,9 +843,48 @@ def test_checked_output_without_a_schema_accepts_any_text():
     assert checked_output(spec, "free text") == ("free text", True, [])
 
 
-def test_reported_usage_is_used_and_bad_usage_is_estimated():
-    rendered = RenderedPrompt(system="sys", prompt="a prompt of some length")
-    reported = _usage({"usage": {"prompt_tokens": 7, "completion_tokens": 3}}, rendered, "x")
-    assert (reported.total_tokens, reported.estimated) == (10, False)
-    for body in ({"usage": {"prompt_tokens": "many"}}, {}, None):
-        assert _usage(body, rendered, "an answer").estimated is True
+class Recording:
+    """A gateway that answers every call itself, and keeps each one."""
+
+    name = "recording"
+    provider = "recording-gateway"
+
+    def __init__(self) -> None:
+        self.calls: list[Call] = []
+        self.closed = False
+
+    def complete(self, call: Call) -> Reply:
+        self.calls.append(call)
+        return Reply(
+            text=json.dumps({"summary": "Export does nothing on Safari.", "priority": "p2"}),
+            usage=TokenUsage(input_tokens=11, output_tokens=7, total_tokens=18),
+            model=call.endpoint.model,
+            latency_ms=2.5,
+        )
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_invoke_carries_every_call_through_its_gateway(released, db):
+    """Phase 3 (docs/gateway.md, Adapters): invoke decides what serves and
+    what is sent; the gateway carries the call it is given, and the trace
+    names the gateway's provider. No HTTP client of invoke's own is left."""
+    first, _ = released
+    _promote(first)
+    gateway = Recording()
+    service = InvokeService(gateway=gateway)
+
+    result = service.invoke(ROUTE, TICKET, key="k-1", request_id="r-1")
+
+    [call] = gateway.calls
+    assert call.hallmark_id == first.id
+    assert (call.endpoint_name, call.endpoint.model) == ("stub", "stub-model")
+    assert (call.parameters.temperature, call.parameters.max_tokens) == (0, 200)
+    assert "Safari 17" in call.rendered.prompt
+    assert result.valid is True and result.output["priority"] == "p2"
+    [trace] = _traces(db)
+    assert trace["provider"] == "recording-gateway"
+    assert (trace["input_tokens"], trace["output_tokens"]) == (11, 7)
+    service.close()
+    assert gateway.closed is True

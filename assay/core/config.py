@@ -472,6 +472,20 @@ class InvokeConfig(BaseModel):
         return name, self.endpoints[name]
 
 
+class GatewayConfig(BaseModel):
+    """What carries prompt routes' calls (Phase 3, docs/gateway.md, Adapters).
+
+    ``direct`` calls the endpoint in ``invoke.endpoints`` itself, as in Phase
+    2, and Assay holds each call to the policy's budget and guardrails at its
+    own invoke boundary. The ``litellm`` adapter arrives later in Phase 3,
+    with settings of its own.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    adapter: Literal["direct"] = "direct"
+
+
 class ServerConfig(BaseModel):
     host: str = "0.0.0.0"  # noqa: S104 - container binding, see docs/deployment.md
     port: int = 8000
@@ -553,6 +567,7 @@ class Settings(BaseSettings):
     security: SecurityConfig = Field(default_factory=SecurityConfig)
     release: ReleaseConfig = Field(default_factory=ReleaseConfig)
     invoke: InvokeConfig = Field(default_factory=InvokeConfig)
+    gateway: GatewayConfig = Field(default_factory=GatewayConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
 
     # --- secrets: env-only, never persisted ------------------------------- #
