@@ -1050,6 +1050,56 @@ def cmd_hallmarks_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def _usage_line(label: str, usage: dict[str, Any]) -> str:
+    """One hallmark's usage, on one line."""
+
+    def ms(value: Any) -> str:
+        return "-" if value is None else f"{value:g}ms"
+
+    def share(value: Any) -> str:
+        return "-" if value is None else f"{value:.1%}"
+
+    per_1k = usage["cost_per_1k_usd"]
+    return (
+        f"  {label:<9} {usage['hallmark_id']}  calls {usage['calls']}  "
+        f"errors {share(usage['error_rate'])}  invalid {share(usage['invalid_output_rate'])}  "
+        f"cost ${usage['cost_usd']:.4f}  per 1k "
+        f"{'-' if per_1k is None else f'${per_1k:.4f}'}  "
+        f"p50 {ms(usage['latency_p50_ms'])}  p95 {ms(usage['latency_p95_ms'])}  "
+        f"ttft p95 {ms(usage['ttft_p95_ms'])}"
+        + (f"  shadow calls {usage['shadow_calls']}" if usage["shadow_calls"] else "")
+    )
+
+
+def cmd_hallmarks_usage(args: argparse.Namespace) -> int:
+    from assay.release.hallmarks import get_hallmark_store
+    from assay.release.usage import usage_in_window
+
+    get_hallmark_store().get(args.hallmark_id)
+    usage = usage_in_window(args.hallmark_id, args.window).as_dict()
+    if args.json:
+        _out({"window": args.window, **usage}, as_json=True)
+        return 0
+    _rule(f"usage of {args.hallmark_id} over the last {args.window}")
+    print(_usage_line("hallmark", usage))
+    return 0
+
+
+def cmd_routes_usage(args: argparse.Namespace) -> int:
+    from assay.release.routes import get_route_store
+    from assay.release.usage import usage_on_route
+
+    route = get_route_store().get(args.route)
+    rows = usage_on_route(route, args.window)
+    if args.json:
+        _out({"route": route.name, "window": args.window, "hallmarks": rows}, as_json=True)
+        return 0
+    _rule(f"usage on route {route.name} over the last {args.window}")
+    for row in rows:
+        print(_usage_line(row["role"], row))
+    return 0
+
+
 def cmd_hallmarks_show(args: argparse.Namespace) -> int:
     from assay.core.digest import short
     from assay.release.hallmarks import get_hallmark_store
@@ -1428,6 +1478,12 @@ def build_parser() -> argparse.ArgumentParser:
     hshow = hallmarks_sub.add_parser("show", help="one hallmark and what it was decided on")
     hshow.add_argument("hallmark_id")
     hshow.set_defaults(func=cmd_hallmarks_show)
+    husage = hallmarks_sub.add_parser(
+        "usage", help="calls, errors, cost per 1,000 calls and latency over a window"
+    )
+    husage.add_argument("hallmark_id")
+    husage.add_argument("--window", default="24h", help="30m, 24h, 7d (default 24h)")
+    husage.set_defaults(func=cmd_hallmarks_usage)
     hverify = hallmarks_sub.add_parser(
         "verify", help="check signature, record and dependencies; exit 1 unless it serves"
     )
@@ -1471,6 +1527,12 @@ def build_parser() -> argparse.ArgumentParser:
     rshow.add_argument("route")
     rshow.add_argument("--history", type=int, default=20)
     rshow.set_defaults(func=cmd_routes_show)
+    rusage = routes_sub.add_parser(
+        "usage", help="usage of every hallmark the route names, over a window"
+    )
+    rusage.add_argument("route")
+    rusage.add_argument("--window", default="24h", help="30m, 24h, 7d (default 24h)")
+    rusage.set_defaults(func=cmd_routes_usage)
     rpromote = routes_sub.add_parser(
         "promote", help="move a prompt route to a hallmark: direct, canary or shadow"
     )

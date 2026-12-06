@@ -270,6 +270,13 @@ class ApproverUnidentifiedError(HallmarkError):
     http_status = 403
 
 
+class UsageWindowError(AssayError):
+    """A usage window that is not a count of minutes, hours or days."""
+
+    code = "invalid_window"
+    http_status = 422
+
+
 class SigningError(AssayError):
     """The hallmark signing key is missing, unreadable or not an Ed25519 key."""
 

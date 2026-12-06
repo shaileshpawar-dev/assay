@@ -100,10 +100,28 @@ hallmark over a window:
 | guardrail blocks and masks | the guardrail verdict on the call |
 
 `GET /api/v1/hallmarks/{id}/usage?window=…` and
-`GET /api/v1/routes/{route}/usage` serve them; `assay hallmarks usage` prints
-them; the Hallmarks and Routes pages show them. Under `litellm`, the trace
-also records the deployment that served the call (`x-litellm-model-id`) and
-LiteLLM's call id, so a trace can be matched with LiteLLM's spend log.
+`GET /api/v1/routes/{route}/usage?window=…` serve them; `assay hallmarks
+usage <id>` and `assay routes usage <route>` print them; the Hallmarks and
+Routes pages show them for prompts. Under `litellm`, the trace also records
+the deployment that served the call (`x-litellm-model-id`) and LiteLLM's call
+id, so a trace can be matched with LiteLLM's spend log.
+
+- **The window** is a count of minutes, hours or days (`30m`, `24h`, `7d`),
+  from one minute to 90 days; `24h` by default. Anything else is refused with
+  `invalid_window`.
+- **The rates.** The error rate is over every live call; the invalid-output
+  rate is over the calls that answered, since a failed call has no output to
+  check. Cost per 1,000 calls counts failed calls too. A hallmark with no
+  calls has no rates, rather than rates of zero.
+- **Percentiles** are by nearest rank, over the calls that answered.
+- **A route's usage** covers every hallmark the route names, and every one
+  that served on it in the window but is no longer named (`former`): a
+  withdrawn canary's calls still count on the route. All rows share one
+  window.
+- **Older traces.** Phase 2 kept the hallmark, route, variant and output
+  check in each trace's metadata. They are now columns, indexed by hallmark
+  and by route, and the schema migration fills them from the metadata of the
+  traces already written.
 
 **TTFT.** Invoke streams from the upstream (`stream: true`, with
 `stream_options.include_usage` for the token counts) and records the time to

@@ -395,6 +395,31 @@ def test_release_pages_read_hallmarks_and_routes_from_the_api(api_client):
     assert api_client.get("/api/v1/hallmarks").json() == {"count": 0, "hallmarks": []}
 
 
+def test_prompt_hallmarks_and_routes_show_their_usage(api_client):
+    """Cost per 1,000 calls, errors, invalid outputs, latency and TTFT per
+    hallmark, read from the usage endpoints over a window the page can change
+    (docs/gateway.md, Usage per hallmark)."""
+    body = _joined(api_client)
+    detail = _function_source(body, "async function hallmarkDetail(")
+    assert "/usage?window=${win}`" in detail and "usageKpis(" in detail
+    route = _function_source(body, "async function routeDetail(")
+    assert "/usage?window=${win}`" in route and "usageTable(" in route
+    shown = _function_source(body, "function usageKpis(") + _function_source(
+        body, "function usageTable("
+    )
+    for figure in (
+        "cost_per_1k_usd",
+        "error_rate",
+        "invalid_output_rate",
+        "latency_p95_ms",
+        "ttft_p95_ms",
+        "shadow_calls",
+    ):
+        assert figure in shown, figure
+    for page in ("hallmarks", "routes"):
+        assert "wireUsageWindow()" in _page_source(body, page), page
+
+
 def test_what_may_serve_is_read_from_hallmarks_not_the_registry_stage(api_client):
     """The release guard reads hallmarks; the registry stage is a compatibility view.
 

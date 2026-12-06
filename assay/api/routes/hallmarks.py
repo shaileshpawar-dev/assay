@@ -21,6 +21,7 @@ from assay.core.signing import ALGORITHM, MESSAGE_PREFIX, get_keyring
 from assay.release.decisions import HallmarkRequest, get_decision_service
 from assay.release.dependencies import verify_fully
 from assay.release.hallmarks import HallmarkStatus, get_hallmark_store
+from assay.release.usage import DEFAULT_WINDOW, usage_in_window
 
 router = APIRouter(prefix="/api/v1/hallmarks", tags=["hallmarks"])
 
@@ -117,6 +118,19 @@ def keys() -> dict[str, Any]:
         ),
         "keys": get_keyring().public_keys(),
     }
+
+
+@router.get(
+    "/{hallmark_id}/usage",
+    summary="A hallmark's calls, errors, cost per 1,000 calls and latency over a window",
+)
+def hallmark_usage(
+    hallmark_id: str, window: str = Query(default=DEFAULT_WINDOW, max_length=8)
+) -> dict[str, Any]:
+    """From the traces of the calls it served (``window``: ``30m``, ``24h``,
+    ``7d``). Shadow calls are counted apart: they answered nobody."""
+    get_hallmark_store().get(hallmark_id)  # an unknown id is a 404
+    return {"window": window, **usage_in_window(hallmark_id, window).as_dict()}
 
 
 @router.get("/{hallmark_id}", summary="One hallmark, with what it was decided on")

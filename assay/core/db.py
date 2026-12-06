@@ -27,7 +27,7 @@ from assay.core.logging import get_logger
 
 logger = get_logger(__name__)
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
@@ -519,6 +519,14 @@ COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("audit_log", "state_before", "TEXT"),
     ("audit_log", "state_after", "TEXT"),
     ("audit_log", "hallmark_id", "TEXT"),
+    # v6: what usage per hallmark is read from (docs/gateway.md): the
+    # hallmark, route and variant each LLM call served under, whether its
+    # output held to the prompt's schema, and the time to its first token.
+    ("llm_traces", "hallmark_id", "TEXT"),
+    ("llm_traces", "route", "TEXT"),
+    ("llm_traces", "variant", "TEXT"),
+    ("llm_traces", "output_valid", "INTEGER"),
+    ("llm_traces", "ttft_ms", "REAL"),
 )
 
 # Statements that need the migrated columns, run after them. Dialect-neutral,
@@ -526,6 +534,10 @@ COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
 POST_MIGRATION_STATEMENTS: tuple[str, ...] = (
     # One event per place in the chain: two writers can never fork it.
     "CREATE UNIQUE INDEX IF NOT EXISTS ux_audit_log_seq ON audit_log (seq)",
+    # Usage per hallmark reads one hallmark's calls over a window, and a
+    # route's usage finds every hallmark that served on it in the window.
+    "CREATE INDEX IF NOT EXISTS ix_llm_traces_hallmark ON llm_traces (hallmark_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_llm_traces_route ON llm_traces (route, created_at)",
 )
 
 
@@ -564,7 +576,14 @@ class Database:
             conn = self.connection
             for statement in (*SCHEMA_STATEMENTS, *PORTABLE_SCHEMA_STATEMENTS):
                 conn.execute(statement)
-            self._migrate_columns(conn)
+            added = self._migrate_columns(conn)
+            if ("llm_traces", "hallmark_id") in added:
+                # Traces written before v6 carry these only in their metadata.
+                from assay.llmops.token_tracking import backfill_trace_columns
+
+                filled = backfill_trace_columns(conn)
+                if filled:
+                    logger.info("database.traces_backfilled", extra={"traces": filled})
             for statement in POST_MIGRATION_STATEMENTS:
                 conn.execute(statement)
             conn.execute(
@@ -585,12 +604,16 @@ class Database:
         )
 
     @staticmethod
-    def _migrate_columns(conn: sqlite3.Connection) -> None:
+    def _migrate_columns(conn: sqlite3.Connection) -> set[tuple[str, str]]:
+        """Add every column the table lacks; returns the ones it added."""
+        added: set[tuple[str, str]] = set()
         for table, column, ddl in COLUMN_MIGRATIONS:
             existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
             if column not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
                 logger.info("database.column_added", extra={"table": table, "column": column})
+                added.add((table, column))
+        return added
 
     # -- operations --------------------------------------------------------- #
     def execute(self, sql: str, params: Sequence[Any] = ()) -> sqlite3.Cursor:

@@ -14,9 +14,11 @@ import pytest
 
 from assay.core.audit_chain import AUDIT_CHAIN_SQL
 from assay.core.db import PORTABLE_SCHEMA_STATEMENTS, POST_MIGRATION_STATEMENTS
+from assay.llmops.token_tracking import BACKFILL_SELECT_SQL, BACKFILL_UPDATE_SQL
 from assay.registry.artifacts import REPOSITORY_SQL
 from assay.release.hallmarks import _FILTERS, HALLMARK_SQL, list_sql
 from assay.release.routes import ROUTE_SQL
+from assay.release.usage import USAGE_SQL
 
 # What SQLite accepts and Postgres does not (or reads differently).
 SQLITE_ONLY = {
@@ -40,6 +42,9 @@ STATEMENTS = [
     *AUDIT_CHAIN_SQL,
     *HALLMARK_SQL,
     *ROUTE_SQL,
+    *USAGE_SQL,
+    BACKFILL_SELECT_SQL,
+    BACKFILL_UPDATE_SQL,
     # The hallmark listing with every filter, and with none.
     list_sql(**dict.fromkeys(_FILTERS, "x"))[0],
     list_sql()[0],

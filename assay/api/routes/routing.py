@@ -23,6 +23,7 @@ from assay.release.guard import hallmark_problem
 from assay.release.hallmarks import get_hallmark_store
 from assay.release.promotion import PromptRoutes
 from assay.release.routes import Route, get_route_store
+from assay.release.usage import DEFAULT_WINDOW, usage_on_route
 from assay.schemas.common import DeploymentStrategy
 from assay.schemas.deployment import DeploymentRequest
 
@@ -163,6 +164,20 @@ def rollback(
         endpoint_name=route, reason=payload.reason, actor=actor
     )
     return result.model_dump(mode="json")
+
+
+@router.get(
+    "/{route:path}/usage",
+    summary="Calls, errors, cost per 1,000 calls and latency for each hallmark a route names",
+)
+def route_usage(
+    route: str, window: str = Query(default=DEFAULT_WINDOW, max_length=8)
+) -> dict[str, Any]:
+    """Every hallmark the route names -- current, canary, shadow and previous --
+    and every one that served on it in the ``window`` (``30m``, ``24h``, ``7d``)
+    but is no longer named, all over the same window."""
+    found = get_route_store().get(route)
+    return {"route": found.name, "window": window, "hallmarks": usage_on_route(found, window)}
 
 
 @router.get("/{route:path}", summary="One route, its hallmarks and its history")

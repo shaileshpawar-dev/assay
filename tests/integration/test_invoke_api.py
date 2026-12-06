@@ -306,3 +306,65 @@ def test_the_cli_promotes_invokes_resolves_and_rolls_back(client, stub, capsys):
     assert f"{second} -> {first}" in capsys.readouterr().out
     # Invalid input to the CLI is refused by the same checks as the API.
     assert main(["routes", "invoke", ROUTE, "--vars", '{"ticket_text": ""}']) == 1
+
+
+# --------------------------------------------------------------------------- #
+# Usage per hallmark (docs/gateway.md)
+# --------------------------------------------------------------------------- #
+def test_usage_per_hallmark_and_per_route_over_http(client, stub, settings, monkeypatch):
+    # Priced like a small hosted model, per million tokens, so cost shows.
+    monkeypatch.setitem(settings.llm.pricing, "stub-model", {"input": 1.0, "output": 2.0})
+    first = _release(client)
+    staging = _release(
+        client, stage="staging", parameters={"temperature": 0, "max_tokens": 80}
+    )
+    _promote(client, first)
+    _promote(client, staging, strategy="shadow")
+    for i in range(3):
+        assert _invoke(client, key=f"customer-{i}").status_code == 200
+
+    response = client.get(f"/api/v1/hallmarks/{first}/usage?window=1h")
+    assert response.status_code == 200, response.text
+    usage = response.json()
+    assert (usage["window"], usage["calls"], usage["errors"], usage["shadow_calls"]) == (
+        "1h",
+        3,
+        0,
+        0,
+    )
+    assert usage["cost_usd"] > 0
+    assert usage["cost_per_1k_usd"] == pytest.approx(usage["cost_usd"] / 3 * 1000)
+    assert usage["latency_p95_ms"] is not None and usage["invalid_output_rate"] == 0.0
+
+    routed = client.get(f"/api/v1/routes/{ROUTE}/usage?window=1h").json()
+    rows = {row["hallmark_id"]: row for row in routed["hallmarks"]}
+    assert (rows[first]["role"], rows[first]["weight"], rows[first]["calls"]) == (
+        "current",
+        100.0,
+        3,
+    )
+    # The shadow answered nobody: its calls are counted apart.
+    assert (rows[staging]["role"], rows[staging]["calls"], rows[staging]["shadow_calls"]) == (
+        "shadow",
+        0,
+        3,
+    )
+
+    assert client.get(f"/api/v1/hallmarks/{first}/usage?window=1w").status_code == 422
+    unknown = client.get("/api/v1/hallmarks/hm_" + "0" * 32 + "/usage")
+    assert unknown.status_code == 404
+
+
+def test_the_cli_prints_usage_per_hallmark_and_per_route(client, stub, capsys):
+    from assay.cli import main
+
+    first = _release(client)
+    _promote(client, first)
+    assert _invoke(client).status_code == 200
+    capsys.readouterr()
+
+    assert main(["--json", "hallmarks", "usage", first, "--window", "1h"]) == 0
+    assert _printed_json(capsys.readouterr().out)["calls"] == 1
+    assert main(["routes", "usage", ROUTE]) == 0
+    printed = capsys.readouterr().out
+    assert f"current   {first}  calls 1" in printed

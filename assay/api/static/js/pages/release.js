@@ -42,6 +42,53 @@ function checkValue(v){
   return `<span class="mono">${esc(f(v))}</span>`;
 }
 
+/* Usage (docs/gateway.md, Usage per hallmark): read from the traces of the
+   calls a prompt hallmark served, over a window kept in the page's query so
+   the view stays linkable. Model predictions are not traced as calls; their
+   monitoring is on the Observability page. */
+const USAGE_WINDOWS = ["1h", "24h", "7d", "30d"];
+function usageWindow(){
+  const w = hashQuery().get("window");
+  return USAGE_WINDOWS.includes(w) ? w : "24h";
+}
+function windowPicker(current){
+  return `<select data-usage-window aria-label="Usage window" style="max-width:96px;padding:2px 6px">
+    ${USAGE_WINDOWS.map(w => `<option ${w === current ? "selected" : ""}>${esc(w)}</option>`).join("")}</select>`;
+}
+function wireUsageWindow(){
+  document.querySelectorAll("[data-usage-window]").forEach(s => s.onchange = () => {
+    location.hash = location.hash.split("?")[0] + "?window=" + encodeURIComponent(s.value);
+  });
+}
+function usageKpis(u, window){
+  if(!u.calls && !u.shadow_calls) return emptyState(`No calls in the last ${window}.`);
+  const streamed = u.ttft_p50_ms != null;
+  return `<div class="grid g4">
+      ${kpi("Calls", int(u.calls), `${pct(u.error_rate)} errors · ${pct(u.invalid_output_rate)} invalid outputs`)}
+      ${kpi("Cost per 1,000 calls", usd(u.cost_per_1k_usd), `${usd(u.cost_usd)} in all`)}
+      ${kpi("Latency p50", ms(u.latency_p50_ms), `p95 ${ms(u.latency_p95_ms)}`)}
+      ${kpi("Time to first token p50", streamed ? ms(u.ttft_p50_ms) : NA,
+            streamed ? `p95 ${ms(u.ttft_p95_ms)}` : "no call streamed")}
+    </div>
+    ${u.shadow_calls ? `<p class="dim" style="font-size:12px;margin:8px 0 0">And ${esc(String(u.shadow_calls))}
+      shadow call(s), ${usd(u.shadow_cost_usd)}: counted apart, since they answered nobody.</p>` : ""}`;
+}
+function usageTable(rows){
+  return table([
+    { label:"Hallmark", sort:x => x.hallmark_id, render:x => hallmarkLink(x.hallmark_id) },
+    { label:"Role", sort:x => x.role, render:x => esc(x.role)
+        + (x.weight != null ? ` <span class="dim">${esc(Number(x.weight).toFixed(0))}%</span>` : "") },
+    { label:"Calls", num:true, sort:x => x.calls, render:x => int(x.calls) },
+    { label:"Errors", num:true, sort:x => x.error_rate, render:x => pct(x.error_rate) },
+    { label:"Invalid", num:true, sort:x => x.invalid_output_rate, render:x => pct(x.invalid_output_rate) },
+    { label:"Per 1,000 calls", num:true, sort:x => x.cost_per_1k_usd, render:x => usd(x.cost_per_1k_usd) },
+    { label:"p50", num:true, sort:x => x.latency_p50_ms, render:x => ms(x.latency_p50_ms) },
+    { label:"p95", num:true, sort:x => x.latency_p95_ms, render:x => ms(x.latency_p95_ms) },
+    { label:"TTFT p95", num:true, sort:x => x.ttft_p95_ms, render:x => ms(x.ttft_p95_ms) },
+    { label:"Shadow calls", num:true, sort:x => x.shadow_calls, render:x => x.shadow_calls ? int(x.shadow_calls) : NA },
+  ], rows, { id:"routeusage", empty:"The route names no hallmark." });
+}
+
 /* A write as an engineer: the key kept in this tab's memory, or asked for once. */
 async function postAsEngineer(path, payload, why){
   let key = "";
@@ -104,14 +151,19 @@ PAGES.hallmarks = {
     if(s) s.onchange = go;
     if(k) k.onchange = go;
     wireHallmarkActions();
+    wireUsageWindow();
   }
 };
 
 async function hallmarkDetail(id){
-  const enc = encodeURIComponent(id);
-  const r = await loadAll({ h:`/api/v1/hallmarks/${enc}`, v:`/api/v1/hallmarks/${enc}/verify` }, 0);
+  const enc = encodeURIComponent(id), win = usageWindow();
+  const r = await loadAll({ h:`/api/v1/hallmarks/${enc}`, v:`/api/v1/hallmarks/${enc}/verify`,
+                            u:`/api/v1/hallmarks/${enc}/usage?window=${win}` }, 0);
   if(!r.h.ok) return errorState(r.h.error, "hallmarks");
   const h = r.h.data, v = r.v.ok ? r.v.data : null;
+  const usage = h.artifact.kind !== "prompt" ? ""
+    : card("Usage", sect(r.u, u => usageKpis(u, win), "usage"),
+           { sub:`GET /api/v1/hallmarks/{id}/usage · last ${win}`, right: windowPicker(win) });
   const head = `<div class="grid g4">
       ${kpi("Status", hallmarkBadge(h.status), h.status_reason ? esc(h.status_reason) : "&nbsp;")}
       ${kpi("Artifact", artifactLabel(h.artifact), copyable(h.artifact.digest, String(h.artifact.digest).slice(0, 19), { label:"digest" }))}
@@ -166,6 +218,7 @@ async function hallmarkDetail(id){
 
   return `<p style="margin:0 0 12px"><a href="#/hallmarks">&larr; All hallmarks</a></p>`
     + card(`Hallmark ${h.id}`, head + actions, { sub: h.issued_at ? `issued ${ago(h.issued_at)}` : "not issued" })
+    + usage
     + card("Verification", verify, { sub:"GET /api/v1/hallmarks/{id}/verify" })
     + card("Checks", checks, { sub:`policy ${String(h.policy && h.policy.digest || "").slice(0, 19)}` })
     + card("Signed body", body ? `<pre class="jsonview">${esc(body)}</pre>
@@ -233,12 +286,19 @@ PAGES.routes = {
                empty:"No routes yet: a route is written by the first promotion under a hallmark." }),
       { flush:true, sub:"GET /api/v1/routes" });
   },
-  wire(){ wireRouteActions(); }
+  wire(){ wireRouteActions(); wireUsageWindow(); }
 };
 
 async function routeDetail(name){
-  const r = await api.get(`/api/v1/routes/${routePath(name)}?history=50`, 0);
+  const win = usageWindow();
+  const res = await loadAll({ r:`/api/v1/routes/${routePath(name)}?history=50`,
+                              u:`/api/v1/routes/${routePath(name)}/usage?window=${win}` }, 0);
+  if(!res.r.ok) return errorState(res.r.error, "routes");
+  const r = res.r.data;
   const hm = r.hallmarks || {};
+  const usage = r.kind !== "prompt" ? ""
+    : card("Usage", sect(res.u, d => usageTable(d.hallmarks || []), "usage"),
+           { flush:true, sub:`GET /api/v1/routes/{route}/usage · last ${win}`, right: windowPicker(win) });
   const head = `<div class="grid g4">
       ${kpi("Kind", kindBadge(r.kind), `revision ${esc(String(r.revision))}`)}
       ${kpi("Current", hallmarkLink(r.current), r.current && hm[r.current] ? `v${esc(String(hm[r.current].version))}` : "nothing serves")}
@@ -291,6 +351,7 @@ async function routeDetail(name){
 
   return `<p style="margin:0 0 12px"><a href="#/routes">&larr; All routes</a></p>`
     + card(`Route ${r.name}`, head)
+    + usage
     + playground
     + card("Hallmarks it names", hallmarks, { flush:true })
     + card("History", history, { flush:true, sub:"newest first" });

@@ -580,12 +580,21 @@ class InvokeService:
                     "upstream": target.endpoint_name,
                     **(extra or {}),
                 },
+                hallmark_id=target.record.id,
+                route=target.record.scope.route,
+                variant=variant,
+                output_valid=_valid_flag((extra or {}).get("valid")),
             )
         except Exception:  # pragma: no cover - TraceStore already guards its write
             logger.exception("invoke.trace_failed", extra={"request_id": request_id})
             return None
         _count(target, reply, cost, variant, valid=(extra or {}).get("valid"))
         return trace.id
+
+
+def _valid_flag(valid: Any) -> bool | None:
+    """The output check's verdict, when there was one."""
+    return valid if isinstance(valid, bool) else None
 
 
 def _count(
