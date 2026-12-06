@@ -1,0 +1,425 @@
+# Hallmarks and enforcement
+
+Phase 2 of the [roadmap](ROADMAP.md). This page is the design; the README
+describes a capability as working only once its gate item is ticked.
+
+## Why
+
+Until Phase 2, what may serve is decided by a version's registry stage. A
+stage is a label: anything that can write the registry -- the MLflow UI, a
+script, a restored backup -- can move it, and nothing ties it to the evidence
+that justified it. Phase 2 replaces the label with a **hallmark**: a signed
+decision that one exact artifact, named by its digest, may serve one route at
+one stage, under a named policy and named evidence. Routes point at hallmarks,
+every serving path checks the hallmark it serves under, and a hallmark stops
+counting the moment anything it names changes.
+
+The rule is invariant I1: no hallmark, no traffic. Classic models first, then
+prompts.
+
+## Hallmarks
+
+### The record
+
+| Field | Meaning |
+|---|---|
+| `id` | `hm_` and 32 hex characters |
+| `artifact` | kind, name, version and digest of the one artifact it covers |
+| `scope` | `route` and `stage`: `staging` or `production` |
+| `policy` | name, version, digest and source of the policy it was decided under |
+| `evidence` | kind, name, version and digest of every evidence record it relied on |
+| `upstream` | prompts only: the endpoint and model the route calls |
+| `checks` | every check that ran: name, passed, observed value, threshold, detail |
+| `decision` | `granted`, or `forced` for an operator override |
+| `requested_by`, `approved_by` | who asked, and the human who approved where the policy required one |
+| `issued_at`, `expires_at` | when it was signed, and when it lapses if the policy sets a maximum age |
+| `key_id` | the key that signed it |
+
+These fields are the hallmark's body. The signature covers the body; the
+status does not, because a status changes and a body never does.
+
+### Statuses
+
+Every request leaves one record, whatever the outcome.
+
+| Status | Meaning | Serves |
+|---|---|---|
+| `pending` | the checks passed and the policy needs a human, who has not decided yet | no |
+| `valid` | signed, and everything it names is unchanged | yes, within its scope |
+| `refused` | a check failed, a human rejected it, or the checks failed when re-run at approval | no |
+| `stale` | something it names changed after it was issued | no |
+| `revoked` | an approver withdrew it | no |
+| `superseded` | it was re-issued, and its successor serves in its place | no |
+
+A hallmark moves from `pending` to `valid` or `refused`, and from `valid` to
+`stale`, `revoked` or `superseded`; nothing else moves. Every move is an audit
+event.
+
+### Signing
+
+- **Algorithm.** Ed25519, from `cryptography`. The signed message is
+  `assay/hallmark/v1`, a newline, then the canonical JSON of the body (the
+  Phase 1 rules). The prefix keeps a hallmark signature from meaning anything
+  else signed with the same key, and versions the format.
+- **Key id.** `ed25519:` and the first 16 hex characters of the SHA-256 of the
+  raw public key.
+- **Private key.** From `ASSAY_RELEASE__SIGNING_KEY` (PKCS#8 PEM, from a secret
+  store), else the file at `release.signing_key_path` (default
+  `<state_dir>/keys/hallmark-ed25519.pem`), which is generated on first use
+  and readable by its owner only, where the operating system supports that.
+  It is never printed, logged or returned.
+- **Public keys.** Every public key that has signed a hallmark is kept in the
+  database, so any process can verify any hallmark. `assay keys rotate`
+  starts signing with a new key and keeps the old public key for
+  verification.
+
+A signature proves that a hallmark's body has not changed since a holder of
+the key issued it. It is no defence against someone who holds the key -- the
+secret store and rotation are -- and it says nothing about whether the
+hallmark is still current. That is the dependency check.
+
+### Verification
+
+`GET /api/v1/hallmarks/{id}/verify` and `assay hallmarks verify <id>` check
+three things:
+
+1. the signature over the stored body, with the public key its key id names;
+2. that the record's columns -- artifact, digest, route, stage -- say what the
+   signed body says, so a row edited to point at something else fails;
+3. that every dependency still holds (see [Staleness](#staleness)).
+
+A hallmark serves only when all three pass and its status is `valid`.
+
+## Decisions
+
+One decision service (`assay/release/`) issues every hallmark, whatever the
+kind:
+
+1. Resolve the policy for the scope. In Phase 2 that is the gate's policy:
+   the newest `default`, else the one derived from the profile.
+2. Collect the evidence the request names. If the policy requires a kind the
+   request did not name, refuse with `evidence_missing` (422).
+3. Confirm every evidence record still matches its digest.
+4. Run the checks for the artifact's kind and the stage.
+5. If the policy needs a human for the stage, store the hallmark as
+   `pending`. Approval re-runs steps 1 to 4 (I5).
+6. Otherwise sign the hallmark, store it as valid and write its audit event,
+   in one transaction.
+
+### Checks
+
+**Models** keep the Phase 1 gate, now reported check by check:
+
+- `staging`: the policy's absolute thresholds on the version's recorded test
+  metrics, and clean validation where the policy requires it.
+- `production`: the same, plus the comparison with the incumbent on the shared
+  holdout (the incumbent named by digest), and a human where
+  `approval.require_manual_approval` is set.
+
+**Prompts** get structural checks in Phase 2. Measured quality -- outputs
+scored against labels, paired with the incumbent -- is Phase 4.
+
+- `target_route`: the prompt was written for the route it is hallmarked for.
+- `golden_set_renders`: every item of the named golden set's `eval` split
+  renders inside the Phase 1 sandbox and limits, with the item's `input` as
+  the variables.
+- `output_schema`: the prompt declares one, where the policy requires it.
+- `upstream`: the route's endpoint is configured and names a model.
+
+The policy gains two sections:
+
+```yaml
+release:
+  on_stale: fallback         # or refuse: what a route does when its hallmark goes stale
+  max_age_days: null         # a hallmark lapses this many days after issue; null: never
+prompts:
+  require_golden_set: true   # a prompt hallmark must name a golden set
+  require_output_schema: true
+```
+
+Policies registered in Phase 1 are read with these defaults. Their digests do
+not change, since a digest covers the stored record. The profile-derived
+policy's digest does change, because its content gains two sections. It is
+still the digest that registering the same policy would give.
+
+### Separation of duties (I5)
+
+Where the policy needs a human, the approver must hold the approver role and
+must not be the artifact's author: the principal that trained, uploaded or
+registered it. An author approving their own release is refused with
+`approver_is_author` (403). Approval re-runs every check, and a check that now
+fails refuses the hallmark.
+
+With authentication off, every caller is the same `anonymous` principal, so
+nobody can be told apart from the author. A required human approval is then
+refused with `approver_unidentified` (403): a policy that needs a human needs
+API keys. The development profile's policy needs no human.
+
+### Forced hallmarks
+
+`assay hallmarks force` issues a hallmark whose decision is `forced`. It is
+available only from the CLI; there is no API route. The checks still run and
+are recorded as they came out. A reason is required, and the hallmark is
+signed, audited and flagged wherever it is shown. This is the blueprint's
+"operator force from the CLI", and it replaces `deploy --force`.
+
+## Routes
+
+A route is the name callers use, and it points at hallmarks, never at
+artifacts.
+
+| Field | Meaning |
+|---|---|
+| `name` | for a model, its endpoint (`assay-loan-default`); for a prompt, its target route (`support/summary`) |
+| `kind` | `model` or `prompt` |
+| `current`, `previous` | the serving hallmark, and the one before it (I9) |
+| `traffic` | hallmark and weight pairs that sum to 100 |
+| `shadow` | hallmarks scored on mirrored requests, serving nothing |
+| `revision` | goes up on every change, so a process can tell its copy is out of date |
+
+Routes move only through promote and rollback. Each move happens in one
+transaction with its audit event, which records the actor, the route before
+and after, and the hallmark.
+
+- **Promote** moves a route to a valid hallmark whose scope covers it. Live
+  strategies (direct, blue-green, canary) need a `production` hallmark;
+  `shadow` also accepts a `staging` one (I6).
+- **Rollback** returns the route to its previous hallmark if that is still
+  valid. Otherwise it uses the newest valid `production` hallmark in the
+  route's history, and if there is none it refuses rather than guess.
+
+**Model routes** keep the deployment manager, with its strategies, jobs and
+health gates. A deployment now names the hallmark it rolls out. Every traffic
+change a strategy makes is written to the route first, and is refused if any
+version in it has no hallmark.
+
+**Prompt routes** are promoted directly by the API: `direct`, `canary` with a
+weight, or `shadow`. Stepped canaries arrive with the gateway in Phase 3.
+
+The registry's stages stay as the compatibility view, which the release
+controller moves to match. Moving a version up a stage directly is refused
+with `alias_direct_move`. A stage moved outside Assay, in the MLflow UI for
+example, changes nothing, because nothing serves by stage.
+
+## Enforcement at the serving boundary
+
+Every serving path resolves through the route:
+
+- **Prediction** (`POST /api/v1/models/{name}/predict`, the batch endpoint and
+  the legacy `/predict`): the version the router picks must be covered by a
+  valid hallmark in the route's traffic. A shadow version must be covered by
+  one in the route's shadow set.
+- **Pins.** A request pinned to a version (`model_version`) needs a valid
+  `production` hallmark for that version on the route. Pins resolve only
+  within hallmarks.
+- **Registry fallback.** With nothing deployed, the route still falls back to
+  the registry's Production version, but only under a valid `production`
+  hallmark for the route.
+- **Model files.** A model file is loaded only if its bytes hash to the SHA-256
+  in its artifact record. A file swapped behind a hallmark is refused before
+  it is deserialised.
+- **Prompts.** `POST /api/v1/invoke/{route}` and `GET /api/v1/resolve/{route}`;
+  see [Invoke](#invoke).
+
+Each request checks validity against a cache that holds an answer for at most
+`release.cache_seconds` (default 2). The cache is cleared by every change this
+process makes, and the route's revision tells other processes to reload.
+
+Refusals:
+
+- `no_valid_hallmark` (409): nothing covers the request.
+- `hallmark_stale` (409): the hallmark that covered it went stale, and the
+  policy says refuse.
+
+## Staleness
+
+Each hallmark records what it was decided on:
+
+| Dependency | Holds while |
+|---|---|
+| the artifact | its record still hashes to its digest, and a model's file still hashes to its recorded SHA-256 |
+| the policy | the policy in force for the scope is the one the hallmark names |
+| each golden set | the newest version of that name is the one the hallmark names |
+| the upstream (prompts) | the configured endpoint still names the model the hallmark names |
+| its age | it is younger than the policy's `max_age_days`, if set |
+| judges, load profiles | Phases 5 and 7 |
+
+Golden sets and policies are bound by name: a golden set re-versioned after
+evaluation, or a new policy version, means the hallmark's evidence is no
+longer the current measure. The artifact is bound to its exact version:
+registering a new version under a served name changes nothing, because routes
+point at hallmarks, not names.
+
+Prompt versions cannot be edited through Assay: an edit is a new version. An
+edit made behind Assay's back, to the stored record, breaks the record's
+digest, and the hallmark that names it goes stale.
+
+Staleness is detected three ways:
+
+1. Every registration looks up the hallmarks that depend on that name, right
+   after the write, in the same process.
+2. The serving path re-checks the hallmarks it serves under, within the cache
+   window.
+3. A sweep (`assay release sweep`, and the automation loop every
+   `release.sweep_seconds`) re-checks every valid hallmark. It catches changes
+   made by another process or directly in the database.
+
+What happens next is the `on_stale` setting of the policy in force:
+
+- `fallback`: the route returns to its previous valid hallmark (I9), as a
+  rollback by `system`, and that rollback is audited. If no previous hallmark
+  is valid, the route refuses.
+- `refuse`: requests on the route get `hallmark_stale` (409) until a new
+  hallmark is promoted.
+
+**A new policy version re-decides before it stales anything.** Every valid
+hallmark that names an older version of the policy is decided again under the
+new one, from the observations its checks recorded; structural checks are
+re-run. There are three outcomes:
+
+- **Re-issued.** Every check passes, and the new policy needs no human approval
+  the old hallmark lacked. A successor is signed under the new policy, the old
+  hallmark becomes `superseded`, and its routes move to the successor in the
+  same transaction.
+- **Pending.** The checks pass, but the new policy needs a human the old
+  hallmark did not have. A pending successor is opened for an approver,
+  meanwhile the old hallmark goes stale and `on_stale` applies.
+- **Stale.** A check fails. The old hallmark goes stale and `on_stale` applies.
+
+So tightening the bar stops whatever no longer clears it. Loosening it never
+promotes anything, because only hallmarks that were already valid are
+re-decided. And no route goes dark just because the policy was edited.
+Registering a policy needs the approver role and is audited (Phase 1).
+
+## Invoke
+
+`POST /api/v1/invoke/{route}`, with `{"variables": {...}}` and an optional
+`request_id`:
+
+1. Resolve the route: the request id is hashed onto the traffic split, so one
+   caller always sees one version.
+2. Check the hallmark, as above.
+3. Validate the variables and render the prompt version the hallmark names,
+   inside the Phase 1 sandbox.
+4. Call the route's upstream, an OpenAI-compatible endpoint from
+   configuration (`invoke.endpoints`; Ollama locally), with the prompt's
+   generation parameters.
+5. Check the output against the prompt's output schema. Phase 2 reports the
+   result; Phase 3's guardrails act on it.
+6. Mirror the request to any shadow hallmarks after answering. A failing
+   shadow never affects the caller.
+
+The response names the hallmark, the prompt's version and digest, the
+variant, the latency and the token counts. Every call is traced with its
+hallmark id. Endpoints come only from configuration, never from a request, so
+the API cannot be pointed at an arbitrary URL.
+
+`GET /api/v1/resolve/{route}?request_id=` answers what would serve the
+request, under the same refusals, without calling anything.
+
+## Audit chain (I10)
+
+Every audit event now carries `seq`, `prev_hash` and `hash`. The hash is the
+SHA-256 of `assay/audit/v1`, a newline, then the canonical JSON of the event's
+stored fields, `prev_hash` included. An append holds the database's write
+lock, so the sequence has no gaps and no forks.
+
+Release-control events -- hallmarks, routes and policies -- are written in the
+same transaction as the change they record, with the state before and after
+and the hallmark. If the event cannot be written, the change does not happen.
+Other events keep Phase 0's rule that auditing never breaks the caller.
+
+`GET /api/v1/audit/verify` and `assay audit verify` walk the chain and report
+the first event that does not match. An edited, deleted or reordered event
+breaks the chain. A truncated tail does not, so the chain's head (sequence
+and hash) is also written to the structured log, where a log store keeps it
+out of the database's reach.
+
+Events written before Phase 2 are chained once, in order, when the database is
+upgraded. They are tamper-evident from that moment on, not before.
+
+## API
+
+| Endpoint | Role | Purpose |
+|---|---|---|
+| `POST /api/v1/hallmarks` | engineer | Request a hallmark for an artifact, route, stage and evidence: 201 valid, 202 pending, 409 `hallmark_refused` with every failed check, 422 `evidence_missing` |
+| `GET /api/v1/hallmarks?route=&status=&kind=&name=` | viewer | Hallmarks, newest first |
+| `GET /api/v1/hallmarks/{id}` | viewer | One hallmark: its body, signature, status and dependencies |
+| `GET /api/v1/hallmarks/{id}/verify` | viewer | Signature, record and every dependency, each with its result |
+| `POST /api/v1/hallmarks/{id}/approve`, `.../reject` | approver | A human decision, with a comment; approval re-runs the checks |
+| `POST /api/v1/hallmarks/{id}/revoke` | approver | Withdraw a valid hallmark; its routes react as `on_stale` says |
+| `GET /api/v1/hallmarks/keys` | viewer | The public keys, for verifying hallmarks outside Assay |
+| `GET /api/v1/routes`, `GET /api/v1/routes/{route}` | viewer | Routes, with their hallmarks and history |
+| `POST /api/v1/routes/{route}/promote` | engineer | Move a route to a hallmark: direct, canary or shadow (for a model, a deployment job: 202) |
+| `POST /api/v1/routes/{route}/rollback` | engineer | Return the route to its previous valid hallmark |
+| `POST /api/v1/invoke/{route}` | engineer | Render the hallmarked prompt and call its upstream |
+| `GET /api/v1/resolve/{route}` | viewer | What would serve a request, under the same refusals |
+| `GET /api/v1/audit/verify` | viewer | Verify the audit hash chain |
+
+Kept, now pointed at hallmarks:
+
+- `POST /api/v1/models/{name}/versions/{v}/approve` requests the hallmark for
+  the model's route, or approves the pending one.
+- `POST /api/v1/deployments` promotes under a hallmark: `hallmark_id`, or the
+  newest valid one for the version, route and strategy.
+- `POST /api/v1/deployments/rollback` is the model route's rollback.
+
+## Upgrading
+
+Deployments made before Phase 2 have no hallmarks, so their endpoints refuse
+until they get one. `assay release adopt` decides each serving version under
+the policy in force:
+
+- a version that passes gets its hallmark, and its route is written;
+- a version that needs a human is left pending for an approver;
+- a version that fails is reported, for an operator to retrain or force.
+
+## Bypass matrix
+
+Every known path to live traffic, and what closes it. Each closed row is one
+named test in `tests/bypass/`. A test checks that this table and those tests
+agree, so a row cannot be marked closed without one.
+
+| Row | Path to live traffic | Closed by | Phase |
+|---|---|---|---|
+| B01 | Move an alias directly | `alias_direct_move`; nothing serves by stage | 2 |
+| B02 | Register a new version under a served name | Routes point at hallmarks, not at names | 2 |
+| B03 | Edit the prompt after its hallmark | The record no longer matches its digest, so the hallmark goes stale | 2 |
+| B04 | Re-version the golden set after evaluation | Golden sets are bound by name, so the hallmark goes stale | 2 |
+| B05 | Swap or update the judge | Judges are bound by name; recalibration is required (I3) | 5 |
+| B06 | Loosen the policy after the decision | Re-decision under the new policy; policy edits need an approver and are audited | 2 |
+| B07 | Call the governed model on the gateway directly | Key scoping | 3 |
+| B08 | Pin a request to an unhallmarked version | Pins resolve only within hallmarks | 2 |
+| B09 | Send live traffic to a staging hallmark | I6 | 2 |
+| B10 | Approve your own release | I5 | 2 |
+| B11 | Promote on online evidence alone | I8 | 6 |
+| B12 | Retraining auto-deploy | Needs a hallmark like any candidate | 2 |
+| B13 | Operator force from the CLI | Only as an audited forced hallmark, flagged in the console | 2 |
+| B14 | Registry fallback when nothing is deployed | Production-only fallback, under a hallmark | 2 |
+| B15 | Swap the model file behind a hallmark | The file's hash is checked before it is loaded | 2 |
+| B16 | Edit a hallmark's record to cover another artifact | Verification compares the record with the signed body | 2 |
+
+B15 and B16 are additions to the blueprint's matrix.
+
+## Tests
+
+- **Unit**: signing (a changed byte, a wrong key, rotation), status moves,
+  checks per kind, staleness rules, route resolution, the audit chain (edit,
+  delete, reorder).
+- **Property**: any change to a signed body fails verification; the request-id
+  split serves each hallmark close to its weight.
+- **Integration**: every endpoint above, and every refusal code reachable;
+  invoke against a local stub of an OpenAI-compatible server.
+- **Bypass matrix**: one named test per closed row, and the table check.
+- **End to end**: train, hallmark, promote, predict, tamper, and watch the
+  route fall back or refuse.
+
+## Not in Phase 2
+
+- the LiteLLM gateway: key scoping, stepped canaries for prompts, guardrails
+  that act on outputs, and wall-clock limits on rendering (Phase 3)
+- paired evaluation and measured prompt quality (Phase 4)
+- judges (Phase 5)
+- online evidence (Phase 6)
+- endpoint configs and performance evidence (Phase 7)
+- policies per route: every route decides under the gate's policy until then

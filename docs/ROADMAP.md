@@ -33,7 +33,7 @@ Every phase must keep these true.
 |---|---|---|---|
 | 0 | Stabilise and rename: green CI, honest docs, roles-based auth, the name Assay | 10 CI jobs green; writes need a key | In progress |
 | 1 | Unified artifacts and policies: one registry for models, prompts, endpoint configs, judges and golden sets, content-addressed; policies as versioned code | Digest property tests pass | In progress |
-| 2 | Hallmarks and enforcement: signed decisions, routes owned by Assay, staleness, prompt invoke path | Every bypass-matrix row closed by a test | Planned |
+| 2 | Hallmarks and enforcement: signed decisions, routes owned by Assay, staleness, prompt invoke path | Every bypass-matrix row closed by a test | In progress |
 | 3 | Governed gateway: LiteLLM as the data plane, hallmark-driven canary and shadow, budgets, guardrails | Auto-rollback on an injected breach | Planned |
 | 4 | Golden sets and paired evaluation: bootstrap intervals, minimum detectable effect, refusal on noise | Type-I ≤ 5% and power ≥ 80% in simulation | Planned |
 | 5 | Calibrated judges: agreement with human labels (English and Japanese) as a gate precondition | An uncalibrated judge cannot gate | Planned |
@@ -65,6 +65,21 @@ Design: [artifacts.md](artifacts.md).
 - [x] New SQL is dialect-neutral, guarded by a test
 - [x] Property tests: one changed byte gives a new digest; identical content gives the same digest
 - [x] A prompt version and a model version list side by side in one registry view
+
+## Phase 2 gate
+
+Design: [hallmarks.md](hallmarks.md).
+
+- [ ] Hallmarks signed with Ed25519; verification checks the signature, the record and every dependency
+- [ ] One decision service issues hallmarks for models and prompts, check by check, with separation of duties where a human is required
+- [ ] Routes owned by Assay: they move only through promote and rollback, and a direct stage move is refused with `alias_direct_move`
+- [ ] Every serving path resolves through a valid hallmark: prediction, pins, the registry fallback and invoke
+- [ ] Staleness engine, with the policy's `on_stale`: fallback or refuse
+- [ ] `POST /api/v1/invoke/{route}` serves prompt routes from an OpenAI-compatible endpoint
+- [ ] Hash-chained audit log, with verification
+- [ ] Every bypass-matrix row closed so far has a passing named test
+- [ ] Editing a prompt behind a live route triggers fallback or refusal, per policy
+- [ ] A tampered hallmark or audit event fails verification
 
 ## Out of scope
 
