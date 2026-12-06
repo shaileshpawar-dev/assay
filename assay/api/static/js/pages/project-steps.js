@@ -654,14 +654,18 @@ async function stepApproval(){
   try { v = await api.get(`/api/v1/models/${enc}/versions/${PRJ.modelVersion}`, 0); } catch(e){ v = null; }
   try { decisions = (await api.get(`/api/v1/models/${enc}/decisions?version=${PRJ.modelVersion}`, 0)).decisions || []; }
   catch(e){ decisions = []; }
+  const marks = await versionHallmarks(PRJ.modelName, PRJ.modelVersion);
   if(!v) return wizFrame(7, "Approval gate", "The version could not be read.", errorState("registry unavailable", "newproject"));
 
   const latest = decisions[0] || null;
   const automated = decisions.find(d => d.source === "pipeline") || null;
   PRJ.gateDecision = latest ? latest.decision : null;
   PRJ.registeredStage = v.stage; prjSave();
-  const deployable = ["Staging","Production"].includes(v.stage);
-  const staged = v.stage === "Staging";
+  // What the release guard reads: the version's valid hallmarks, not its
+  // registry stage (docs/hallmarks.md).
+  const prodMark = markFor(marks, "production"), stageMark = markFor(marks, "staging");
+  const deployable = !!(prodMark || stageMark);
+  const staged = !prodMark && !!stageMark;
   const waiting = String(v.status) === "pending";
 
   const body = (latest ? verdictFor(latest, v) : "")
@@ -680,17 +684,22 @@ async function stepApproval(){
         the comparison.
         <div class="actions" style="margin-top:10px"><button class="btn pri" data-approve="${esc(String(v.version))}"
           data-name="${esc(PRJ.modelName)}" data-target="Production">Promote to Production…</button></div></div>` : "")
-    + (!deployable && !waiting ? `<div class="note bad" style="margin-top:14px"><b>Not eligible for deployment.</b>
-        The version is in ${esc(v.stage)}${String(v.status) === "rejected" ? " and was rejected" : ""}. Only a
-        version the gate moved into Production can take live traffic. Train again with more or
-        better data, or a different algorithm.</div>` : "");
+    + (marks === null ? `<div class="note warn" style="margin-top:14px"><b>Hallmarks unavailable.</b>
+        The API did not say which hallmarks this version holds, so whether it may serve is unknown.</div>`
+      : !deployable && !waiting ? `<div class="note bad" style="margin-top:14px"><b>Not eligible for deployment.</b>
+        No valid hallmark covers this version (it is in ${esc(v.stage)}${String(v.status) === "rejected" ? " and was rejected" : ""}).
+        Only a production hallmark lets a version take live traffic, and the gate issues one only after
+        comparing it with the live version. Train again with more or better data, or a different
+        algorithm.</div>` : "")
+    + (prodMark ? `<p class="dim" style="margin:12px 0 0;font-size:12.5px">Serves under production hallmark
+        ${hallmarkLink(prodMark.id)}${prodMark.forced ? " " + badge("forced", "bad") : ""}.</p>` : "");
 
   return wizFrame(7, "Approval gate",
     `The gate compares the version against absolute thresholds and against the current production
      version on held-out rows neither was trained on. Its decision is recorded, with every check.`,
     prjContext() + card("Gate decision", body, { flush:false, sub: latest ? `${latest.source} · ${esc(ago(latest.created_at))}` : "no record" })
     + `<div class="wiznav">
-      ${v.stage === "Production" ? `<button class="btn pri" data-goto="8">Continue to deployment</button>` : ""}
+      ${prodMark ? `<button class="btn pri" data-goto="8">Continue to deployment</button>` : ""}
       <button class="btn" data-goto="6">Back</button>
       <a class="btn" href="#/models/${enc}/${esc(String(v.version))}?tab=evaluation">Open the full evaluation</a></div>`);
 }
@@ -706,26 +715,30 @@ async function stepDeploy(){
   let v = null, current = null;
   try { v = await api.get(`/api/v1/models/${enc}/versions/${PRJ.modelVersion}`, 0); } catch(e){ v = null; }
   try { current = await api.get(`/api/v1/deployments/current?model=${enc}`, 0); } catch(e){ current = null; }
+  const marks = await versionHallmarks(PRJ.modelName, PRJ.modelVersion);
   const dep = current && current.deployment;
   const live = dep && String(dep.current_version) === String(PRJ.modelVersion) && dep.state === "live";
   if(v) PRJ.registeredStage = v.stage;
   if(live) PRJ.deployedVersion = PRJ.modelVersion;
   prjSave();
-  const deployable = v && v.stage === "Production";
+  const prodMark = markFor(marks, "production");
+  const deployable = !!(v && prodMark);
 
   const status = card("Endpoint", `<div class="grid g4">
       ${kpi("Endpoint", `<span class="mono">${esc((current && current.endpoint) || "-")}</span>`, "this model's own")}
       ${kpi("Serving", dep && dep.current_version != null ? `<span class="mono">v${int(dep.current_version)}</span>` : NA,
             dep ? esc(dep.state) : "nothing deployed")}
-      ${kpi("This version", v ? stageBadge(v) : NA)}
+      ${kpi("This version", v ? stageBadge(v) : NA,
+            prodMark ? "hallmark " + hallmarkLink(prodMark.id) : "no production hallmark")}
       ${kpi("Strategy", dep ? badge(dep.strategy, "mute") : NA)}
     </div>`, { sub:"GET /api/v1/deployments/current" });
 
   const action = live ? `<div class="verdict pass"><span class="mark" aria-hidden="true">&check;</span>
       <span class="txt"><b>LIVE</b><span>${esc(PRJ.modelName)} v${int(PRJ.modelVersion)} is serving on its endpoint.</span></span></div>`
-    : !deployable ? `<div class="note bad"><b>This version cannot take live traffic.</b> It is in
-        ${esc(v ? v.stage : "an unknown stage")}; only a version approved into Production can —
-        Production approval compares it with the live version on held-out rows first.
+    : !deployable ? `<div class="note bad"><b>This version cannot take live traffic.</b>
+        ${marks === null ? "The API did not say which hallmarks it holds." : "No valid production hallmark covers it."}
+        Only a production hallmark lets a version serve, and the gate issues one only after comparing
+        the version with the live one on held-out rows.
         <div style="margin-top:8px"><button class="btn" data-goto="7">Back to approval</button></div></div>`
     : `<div class="grid g2" style="align-items:end">
         <div><label for="prjstrategy">Strategy</label>

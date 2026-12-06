@@ -24,12 +24,13 @@ const NAV = [
       ["datasets","Datasets","database"], ["training","Training","sliders"],
       ["automl","AutoML","chip"], ["experiments","Experiments","beaker"] ] },
   { group:"Serve", items:[
-      ["predict","Predict","target"] ] },
+      ["routes","Routes","route"], ["predict","Predict","target"] ] },
   { group:"Operate", items:[
       ["monitoring","Observability","activity"], ["drift","Drift","wave"],
       ["retraining","Retraining","refresh"] ] },
   { group:"Govern", items:[
-      ["registry","Artifact Registry","box"], ["gates","Approvals & Gates","shieldOk"],
+      ["registry","Artifact Registry","box"], ["hallmarks","Hallmarks","seal"],
+      ["gates","Approvals & Gates","shieldOk"],
       ["audit","Audit","list"], ["runtime","Runtime","server"] ] },
   { group:"LLMOps", items:[
       ["llm-overview","Overview","message"], ["llm-prompts","Prompts","fileText"],

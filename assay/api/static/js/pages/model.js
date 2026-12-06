@@ -85,6 +85,7 @@ async function modelPage(name){
     sig:      `/api/v1/models/${enc}/signature`,
     current:  `/api/v1/deployments/current?model=${enc}`,
     decisions:`/api/v1/models/${enc}/decisions?limit=12`,
+    marks:    `/api/v1/hallmarks?kind=model&status=valid&name=${enc}&limit=200`,
   }, 4000);
   if(!r.versions.ok) return errorState(r.versions.error, "models");
   const versions = r.versions.data;
@@ -95,6 +96,10 @@ async function modelPage(name){
   // Only a Production version answers callers; Staging is for shadow evaluation.
   const serving = versions.find(v => v.stage === "Production");
   const waiting = versions.filter(v => String(v.status) === "pending");
+  // A version may take live traffic only under a valid production hallmark.
+  const marks = r.marks.ok ? (r.marks.data.hallmarks || []) : [];
+  const servable = v => marks.some(m => m.scope.stage === "production"
+    && String(m.artifact.version) === String(v.version));
 
   const head = `<div class="mhead"><div class="top">
       <div style="min-width:0">
@@ -111,7 +116,8 @@ async function modelPage(name){
       <span class="spacer"></span>
       ${serving ? `<a class="btn" href="#/predict?model=${enc}">${icon("target",14)} Predict</a>` : ""}
       <button class="btn" id="mretrain" data-name="${esc(name)}">${icon("refresh",14)} Retrain</button>
-      ${serving && !(live && String(live.current_version) === String(serving.version) && live.state === "live")
+      ${serving && servable(serving)
+        && !(live && String(live.current_version) === String(serving.version) && live.state === "live")
         ? `<button class="btn pri" data-deploy="${esc(String(serving.version))}" data-stage="Production"
          data-name="${esc(name)}">${icon("deploy",14)} Deploy v${serving.version}</button>` : ""}
     </div>
@@ -192,6 +198,7 @@ async function modelDetail(name, version){
     history:  `/api/v1/models/${enc}/history`,
     deps:     `/api/v1/deployments?model=${enc}`,
     current:  `/api/v1/deployments/current?model=${enc}`,
+    marks:    `/api/v1/hallmarks?kind=model&status=valid&name=${enc}&version=${encodeURIComponent(version)}&limit=20`,
   }, 4000);
 
   if(!r.v.ok) return `<div class="mhead"><h1>${esc(name)} v${esc(version)}</h1></div>`
@@ -205,6 +212,13 @@ async function modelDetail(name, version){
   const live = r.current.ok ? (r.current.data.deployment || null) : null;
   const serving = live && String(live.current_version) === String(version);
   const tab = modelTab();
+  // What the release guard reads (docs/hallmarks.md): a production hallmark
+  // lets the version serve, a staging one lets it be shadowed.
+  const marks = r.marks.ok ? (r.marks.data.hallmarks || []) : null;
+  const prodMark = markFor(marks, "production"), stageMark = markFor(marks, "staging");
+  const markBadge = prodMark ? `<a href="#/hallmarks/${encodeURIComponent(prodMark.id)}">${badge("production hallmark", "ok", true)}</a>`
+    : stageMark ? `<a href="#/hallmarks/${encodeURIComponent(stageMark.id)}">${badge("staging hallmark", "warn", true)}</a>`
+    : marks ? badge("no hallmark", "mute") : "";
 
   const head = `<div class="mhead">
     <div class="top">
@@ -213,6 +227,7 @@ async function modelDetail(name, version){
         <div style="display:flex;gap:10px;align-items:center;margin-top:7px;flex-wrap:wrap">
           <span class="mono" style="font-size:17px;font-weight:600">v${esc(String(v.version))}</span>
           ${stageBadge(v)}
+          ${markBadge}
           ${serving ? badge("serving","acc",true) : ""}
         </div>
         <div class="idl">
@@ -224,11 +239,11 @@ async function modelDetail(name, version){
         </div>
       </div>
       <span class="spacer"></span>
-      ${v.stage === "Staging" ? `<button class="btn" data-approve="${esc(String(v.version))}"
+      ${v.stage === "Staging" && !prodMark ? `<button class="btn" data-approve="${esc(String(v.version))}"
          data-name="${esc(name)}" data-target="Production">Promote to Production…</button>` : ""}
-      ${v.stage === "Production" && !serving ? `<button class="btn pri" data-deploy="${esc(String(v.version))}"
+      ${prodMark && !serving ? `<button class="btn pri" data-deploy="${esc(String(v.version))}"
          data-stage="Production" data-name="${esc(name)}">${icon("deploy",14)} Deploy v${esc(String(v.version))}</button>` : ""}
-      ${v.stage === "Staging" && live && live.state === "live" && !serving && String(live.shadow_version) !== String(v.version)
+      ${!prodMark && stageMark && live && live.state === "live" && !serving && String(live.shadow_version) !== String(v.version)
         ? `<button class="btn" data-deploy="${esc(String(v.version))}" data-stage="Staging"
          data-name="${esc(name)}">${icon("deploy",14)} Shadow v${esc(String(v.version))}</button>` : ""}
       <a class="btn" href="${mhref(name)}">All versions</a>
@@ -743,11 +758,11 @@ function wireModelActions(){
   document.querySelectorAll("[data-deploy]").forEach(b => b.onclick = () => runAction({
     title: `${b.dataset.stage === "Staging" ? "Shadow" : "Deploy"} ${b.dataset.name} v${b.dataset.deploy}`,
     body: b.dataset.stage === "Staging"
-      ? "A Staging version cleared the thresholds but has not been compared with the live version, "
-        + "so it may only be shadowed: it scores a mirror of live traffic and answers nobody. "
-        + "Promote it to Production to let it serve."
-      : "Rolls this Production version onto the model's own endpoint. Canary and shadow need the "
-        + "live version to take the same inputs; the platform refuses them otherwise.",
+      ? "Its hallmark is a staging one: the version cleared the thresholds but was not compared "
+        + "with the live version, so it may only be shadowed. It scores a mirror of live traffic "
+        + "and answers nobody. A production hallmark lets it serve."
+      : "Rolls this version onto the model's own endpoint under its production hallmark. Canary "
+        + "and shadow need the live version to take the same inputs; the platform refuses them otherwise.",
     extra: `<label for="depstrat" style="font-size:11.5px;color:var(--ink-3)">Strategy</label>
       <select id="depstrat" data-field="strategy">${b.dataset.stage === "Staging"
         ? `<option value="shadow">shadow — mirror traffic, serve nothing</option>`

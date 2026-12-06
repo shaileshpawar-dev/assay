@@ -98,10 +98,11 @@ def list_hallmarks(
     status: HallmarkStatus | None = None,
     kind: str | None = None,
     name: str | None = None,
+    version: int | None = Query(default=None, ge=1),
     limit: int = Query(default=100, ge=1, le=500),
 ) -> dict[str, Any]:
     records = get_hallmark_store().recent(
-        limit=limit, route=route, status=status, kind=kind, name=name
+        limit=limit, route=route, status=status, kind=kind, name=name, version=version
     )
     return {"count": len(records), "hallmarks": [r.view() for r in records]}
 

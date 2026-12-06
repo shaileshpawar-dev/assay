@@ -275,6 +275,32 @@ def _safe(fn, name: str) -> dict[str, Any]:
         return {"error": str(exc), "available": False}
 
 
+def _version_hallmark(name: str, version: int | None) -> dict[str, Any] | None:
+    """The valid hallmark that lets a version serve, production before staging.
+
+    The registry stage is the compatibility view; this is what the release
+    guard reads (docs/hallmarks.md).
+    """
+    if version is None:
+        return None
+    from assay.release.hallmarks import HallmarkStatus, get_hallmark_store
+
+    found = get_hallmark_store().recent(
+        limit=20, status=HallmarkStatus.VALID, kind="model", name=name, version=version
+    )
+    found.sort(key=lambda h: h.scope.stage != "production")
+    if not found:
+        return None
+    record = found[0]
+    return {
+        "id": record.id,
+        "stage": record.scope.stage,
+        "route": record.scope.route,
+        "forced": record.forced,
+        "expires_at": record.expires_at,
+    }
+
+
 def _model_section(name: str) -> dict[str, Any]:
     from assay.policy.active import active_policy
     from assay.registry.factory import get_registry
@@ -291,6 +317,10 @@ def _model_section(name: str) -> dict[str, Any]:
         "model_name": name,
         "current_version": production.version if production else None,
         "current_stage": production.stage.value if production else None,
+        "hallmark": _safe_value(
+            lambda: _version_hallmark(name, production.version if production else None),
+            "hallmark",
+        ),
         "previous_version": previous.version if previous else None,
         "algorithm": production.algorithm if production else None,
         "dataset_version": production.dataset_version if production else None,

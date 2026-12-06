@@ -43,10 +43,12 @@ function buildLifecycle(d, extra){
   }
 
   const stage = model.current_stage || null;
-  // The same rule the deployment API enforces: only a Production version takes
-  // live traffic. Staging cleared the thresholds and may only be shadowed.
-  const deployable = stage === "Production";
-  const staged = stage === "Staging";
+  // The rule the release guard enforces (docs/hallmarks.md): a valid
+  // production hallmark lets the version take live traffic; a staging one only
+  // lets it be shadowed. The registry stage is shown, but decides nothing.
+  const hm = model.hallmark || null;
+  const deployable = !!hm && hm.stage === "production";
+  const staged = !!hm && hm.stage === "staging";
   const deployed = dep.available && dep.current_version != null;
 
   return [
@@ -67,9 +69,10 @@ function buildLifecycle(d, extra){
       value: stage || null,
       detail: deployable ? "approved for live traffic"
         : staged ? "approved for shadow evaluation only"
-        : (stage ? "held in " + stage : "not registered") },
-    { state: deployable ? "done" : "todo", value: deployable ? stage : null,
-      detail: staged ? "promote to Production to serve" : "stage machine position" },
+        : (stage ? `in ${stage}, but no valid hallmark covers it` : "not registered") },
+    { state: deployable ? "done" : staged ? "block" : "todo", value: hm ? hm.stage : null,
+      detail: deployable ? `production hallmark ${hm.id}${hm.forced ? " (forced)" : ""}`
+        : staged ? "a production hallmark is needed to serve" : "no valid hallmark" },
     { state: deployed ? "now" : "todo",
       value: deployed ? `v${dep.current_version}` : null,
       detail: deployed ? `${dep.state || "deployed"} via ${dep.strategy || "?"}` : "not deployed" },

@@ -59,6 +59,15 @@ def test_hallmarks_are_listed_and_shown(api_client, hallmark):
     assert api_client.get("/api/v1/hallmarks?status=bogus").status_code == 422
 
 
+def test_hallmarks_are_filtered_by_version(api_client, hallmark):
+    """The console asks which hallmarks one version holds (versionHallmarks)."""
+    name = hallmark.artifact.name
+    one = api_client.get(f"/api/v1/hallmarks?kind=prompt&name={name}&version=1").json()
+    assert [h["id"] for h in one["hallmarks"]] == [hallmark.id]
+    assert api_client.get(f"/api/v1/hallmarks?name={name}&version=2").json()["count"] == 0
+    assert api_client.get("/api/v1/hallmarks?version=0").status_code == 422
+
+
 def test_a_hallmark_verifies_over_http(api_client, hallmark):
     body = api_client.get(f"/api/v1/hallmarks/{hallmark.id}/verify").json()
     assert body["serves"] is True

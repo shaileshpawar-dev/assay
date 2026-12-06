@@ -421,6 +421,23 @@ def test_the_dashboard_payload_can_be_built_outside_a_request(deployed_client):
     assert not broken, broken
 
 
+def test_the_dashboard_reports_the_hallmark_the_serving_version_holds(deployed_client):
+    """The console reads what may serve from this, not from the registry stage."""
+    client, result = deployed_client
+    mark = client.get("/api/v1/dashboard").json()["model"]["hallmark"]
+    assert mark is not None, "the serving version's hallmark is missing"
+    assert mark["stage"] == "production" and mark["forced"] is False
+
+    shown = client.get(f"/api/v1/hallmarks/{mark['id']}").json()
+    assert shown["status"] == "valid"
+    assert shown["artifact"]["version"] == result.registered_version
+    assert shown["scope"]["route"] == mark["route"]
+
+
+def test_the_dashboard_hallmark_is_empty_with_nothing_to_serve(api_client):
+    assert api_client.get("/api/v1/dashboard").json()["model"]["hallmark"] is None
+
+
 def test_a_prediction_cannot_be_pinned_to_an_unapproved_version(
     deployed_client, settings, registry, sample_features
 ):
@@ -679,6 +696,7 @@ def test_dashboard_console_has_every_navigation_section(api_client):
         ("automl", "AutoML"),
         ("experiments", "Experiments"),
         # SERVE
+        ("routes", "Routes"),
         ("predict", "Predict"),
         # OPERATE
         ("monitoring", "Observability"),
@@ -686,6 +704,7 @@ def test_dashboard_console_has_every_navigation_section(api_client):
         ("retraining", "Retraining"),
         # GOVERN
         ("registry", "Artifact Registry"),
+        ("hallmarks", "Hallmarks"),
         ("gates", "Approvals & Gates"),
         ("audit", "Audit"),
         ("runtime", "Runtime"),

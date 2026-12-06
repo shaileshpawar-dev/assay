@@ -1,0 +1,365 @@
+/* Release control (docs/hallmarks.md).
+ *
+ * Hallmarks are the signed decisions that let an artifact serve; routes are the
+ * names callers use, and they point at hallmarks, never at artifacts. Both
+ * pages read only what the API says -- a hallmark "serves" here only where the
+ * API's own verification said so -- and every action goes through the same
+ * endpoints, roles and checks as any other caller.
+ */
+
+const HALLMARK_TONE = { valid:"ok", pending:"warn", refused:"bad", stale:"warn",
+                        revoked:"bad", superseded:"mute" };
+const HALLMARK_STATUSES = ["valid", "pending", "refused", "stale", "revoked", "superseded"];
+
+function hallmarkBadge(status){ return badge(status || "unknown", HALLMARK_TONE[status] || "mute", true); }
+function stageBadgeOf(stage){ return badge(stage || "—", stage === "production" ? "info" : "mute"); }
+function hallmarkLink(id){
+  if(!id) return NA;
+  return `<a class="mono" href="#/hallmarks/${encodeURIComponent(id)}" title="${esc(id)}">${esc(String(id).slice(0, 11))}…</a>`;
+}
+function routeHref(name){ return "#/routes/" + String(name).split("/").map(encodeURIComponent).join("/"); }
+function routePath(name){ return String(name).split("/").map(encodeURIComponent).join("/"); }
+function routeLink(name){ return name ? `<a class="mono" href="${routeHref(name)}">${esc(name)}</a>` : NA; }
+function artifactLabel(a){
+  if(!a) return NA;
+  return `${kindBadge(a.kind)} <span class="mono">${esc(a.name)}</span> <span class="dim">v${esc(String(a.version))}</span>`;
+}
+function forcedBadge(h){ return h && h.forced ? " " + badge("forced", "bad") : ""; }
+/* A check's observed or required value: a number, a word, or -- for the
+   holdout comparison -- the candidate against the incumbent on one metric. */
+function checkValue(v){
+  if(v == null) return NA;
+  const f = x => typeof x === "number" ? x.toFixed(4) : String(x);
+  if(typeof v === "object" && "candidate" in v && "incumbent" in v){
+    return `<span class="mono">${esc(f(v.candidate))}</span> <span class="dim">vs</span>
+      <span class="mono">${esc(f(v.incumbent))}</span>${v.metric ? ` <span class="dim">${esc(v.metric)}</span>` : ""}`
+      + (v.basis ? ` <span class="dim">(${esc(String(v.basis).replace(/_/g, " "))})</span>` : "");
+  }
+  if(typeof v === "object"){
+    const t = JSON.stringify(v);
+    return `<span class="mono" title="${esc(t)}">${esc(t.length > 80 ? t.slice(0, 80) + "…" : t)}</span>`;
+  }
+  return `<span class="mono">${esc(f(v))}</span>`;
+}
+
+/* A write as an engineer: the key kept in this tab's memory, or asked for once. */
+async function postAsEngineer(path, payload, why){
+  let key = "";
+  if(await authRequired()){
+    if(MEMORY_KEY) key = MEMORY_KEY;
+    else {
+      const c = await confirmAction({ title:"API key needed", body: why, needsKey:true, confirm:"Continue" });
+      if(!c || !c.key) return undefined;
+      key = c.key;
+    }
+  }
+  return api.post(path, payload, key);
+}
+
+/* ---------------------------------------------------------------- Hallmarks */
+PAGES.hallmarks = {
+  title: "Hallmarks",
+  intro: "Signed release decisions. Nothing serves -- a model version or a prompt -- without a valid one.",
+  async render(){
+    const id = routeParam();
+    if(id) return hallmarkDetail(id);
+    const q = hashQuery();
+    const status = q.get("status") || "", kind = q.get("kind") || "";
+    const params = new URLSearchParams({ limit:"300" });
+    if(status) params.set("status", status);
+    if(kind) params.set("kind", kind);
+    const d = await api.get(`/api/v1/hallmarks?${params}`, 4000);
+    const rows = d.hallmarks || [];
+    const counts = {};
+    rows.forEach(h => { counts[h.status] = (counts[h.status] || 0) + 1; });
+    const filters = `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
+      <select id="hmstatus" aria-label="Status" style="max-width:180px"><option value="">Every status</option>
+        ${HALLMARK_STATUSES.map(s => `<option ${s===status?"selected":""}>${esc(s)}</option>`).join("")}</select>
+      <select id="hmkind" aria-label="Kind" style="max-width:180px"><option value="">Models and prompts</option>
+        ${["model","prompt"].map(k => `<option ${k===kind?"selected":""}>${esc(k)}</option>`).join("")}</select>
+      <span class="dim">${rows.length} shown${rows.length ? " · " + Object.entries(counts)
+        .map(([s, n]) => `${n} ${esc(s)}`).join(" · ") : ""}</span></div>`;
+    return filters + card("Hallmarks", table([
+      { label:"Hallmark", sort:h => h.id, render:h => hallmarkLink(h.id) + forcedBadge(h) },
+      { label:"Artifact", sort:h => `${h.artifact.kind}/${h.artifact.name}/${h.artifact.version}`,
+        render:h => artifactLabel(h.artifact) },
+      { label:"Route", sort:h => h.scope.route, render:h => routeLink(h.scope.route) },
+      { label:"Stage", sort:h => h.scope.stage, render:h => stageBadgeOf(h.scope.stage) },
+      { label:"Status", sort:h => h.status, render:h => hallmarkBadge(h.status) },
+      { label:"Issued", sort:h => h.issued_at || h.created_at, render:h => when(h.issued_at || h.created_at) },
+      { label:"Expires", sort:h => h.expires_at || "", render:h => h.expires_at ? when(h.expires_at) : NA },
+    ], rows, { id:"hallmarks", sortKey:"Issued", sortDir:"desc", filter:true,
+               empty: status || kind ? "No hallmark matches these filters."
+                 : "No hallmarks yet: the approval gate issues them (POST /api/v1/hallmarks)." }),
+      { flush:true, sub:"GET /api/v1/hallmarks" });
+  },
+  wire(){
+    const s = $("#hmstatus"), k = $("#hmkind");
+    const go = () => {
+      const p = new URLSearchParams();
+      if(s && s.value) p.set("status", s.value);
+      if(k && k.value) p.set("kind", k.value);
+      location.hash = "#/hallmarks" + (p.toString() ? "?" + p : "");
+    };
+    if(s) s.onchange = go;
+    if(k) k.onchange = go;
+    wireHallmarkActions();
+  }
+};
+
+async function hallmarkDetail(id){
+  const enc = encodeURIComponent(id);
+  const r = await loadAll({ h:`/api/v1/hallmarks/${enc}`, v:`/api/v1/hallmarks/${enc}/verify` }, 0);
+  if(!r.h.ok) return errorState(r.h.error, "hallmarks");
+  const h = r.h.data, v = r.v.ok ? r.v.data : null;
+  const head = `<div class="grid g4">
+      ${kpi("Status", hallmarkBadge(h.status), h.status_reason ? esc(h.status_reason) : "&nbsp;")}
+      ${kpi("Artifact", artifactLabel(h.artifact), copyable(h.artifact.digest, String(h.artifact.digest).slice(0, 19), { label:"digest" }))}
+      ${kpi("Route and stage", routeLink(h.scope.route), stageBadgeOf(h.scope.stage))}
+      ${kpi("Decision", esc(h.decision || "—") + forcedBadge(h),
+            `requested by <span class="mono">${esc(h.requested_by || "—")}</span>`
+            + (h.approved_by ? ` · approved by <span class="mono">${esc(h.approved_by)}</span>` : ""))}
+    </div>`;
+
+  const verify = !v ? errorState(`verification: ${r.v.error}`, location.hash)
+    : `<div class="grid g4">
+        ${kpi("Serves", boolBadge(v.serves, "serves", "does not serve"))}
+        ${kpi("Signature", boolBadge(v.signature_valid, "verifies", "does not verify"), esc(h.key_id || ""))}
+        ${kpi("Record", boolBadge(v.record_consistent, "matches the signed body", "edited"))}
+        ${kpi("Dependencies", boolBadge(v.dependencies_hold, "all hold", "changed"))}
+      </div>
+      ${(v.problems || []).length ? `<div class="note bad" style="margin-top:12px">${v.problems.map(esc).join("<br>")}</div>` : ""}
+      <div style="margin-top:12px">${table([
+        { label:"Depends on", render:d => `${esc(d.kind)} <span class="mono">${esc(d.name)}</span>`
+            + (d.version != null ? ` <span class="dim">v${esc(String(d.version))}</span>` : "") },
+        { label:"Binding", render:d => badge(d.binding, "mute") },
+        { label:"Decided on", render:d => d.expected ? `<span class="mono" title="${esc(d.expected)}">${esc(String(d.expected).slice(0, 19))}</span>` : NA },
+        { label:"Now", render:d => d.current ? `<span class="mono" title="${esc(d.current)}">${esc(String(d.current).slice(0, 19))}</span>` : NA },
+        { label:"Holds", render:d => boolBadge(d.holds, "holds", "changed") },
+        { label:"Detail", render:d => d.detail ? `<span class="dim">${esc(d.detail)}</span>` : NA },
+      ], v.dependencies || [], { id:"hmdeps", empty:"Nothing to check." })}</div>`;
+
+  const checks = (h.checks || []).length ? table([
+      { label:"Check", render:c => `<span class="mono">${esc(c.name)}</span>` },
+      { label:"Observed", render:c => checkValue(c.observed) },
+      { label:"Required", render:c => checkValue(c.threshold) },
+      { label:"Verdict", render:c => c.passed ? badge("pass", "ok") : badge("fail", "bad") },
+      { label:"Detail", render:c => c.detail ? `<span class="dim">${esc(c.detail)}</span>` : NA },
+    ], h.checks, { id:"hmchecks" }) : emptyState("No checks were recorded.");
+
+  const acts = [];
+  if(h.status === "pending"){
+    acts.push(`<button class="btn pri" data-hm-approve="${esc(h.id)}">Approve…</button>`);
+    acts.push(`<button class="btn danger" data-hm-reject="${esc(h.id)}">Reject…</button>`);
+  }
+  if(h.status === "valid") acts.push(`<button class="btn danger" data-hm-revoke="${esc(h.id)}">Revoke…</button>`);
+  const why = h.status === "pending"
+    ? `Approving re-runs every check under the policy in force, and needs an identified approver who is
+       not the artifact's author.`
+    : `Revoking stops it serving at once; the routes it serves move as the policy's
+       <span class="mono">on_stale</span> says.`;
+  const actions = acts.length ? `<div class="actions" style="margin-top:12px">${acts.join("")}</div>
+      <p class="dim" style="font-size:12px;margin:8px 0 0">${why}</p>` : "";
+
+  let body = "";
+  try { body = h.signed_body ? JSON.stringify(JSON.parse(h.signed_body), null, 2) : ""; } catch(e){ body = h.signed_body || ""; }
+
+  return `<p style="margin:0 0 12px"><a href="#/hallmarks">&larr; All hallmarks</a></p>`
+    + card(`Hallmark ${h.id}`, head + actions, { sub: h.issued_at ? `issued ${ago(h.issued_at)}` : "not issued" })
+    + card("Verification", verify, { sub:"GET /api/v1/hallmarks/{id}/verify" })
+    + card("Checks", checks, { sub:`policy ${String(h.policy && h.policy.digest || "").slice(0, 19)}` })
+    + card("Signed body", body ? `<pre class="jsonview">${esc(body)}</pre>
+        <p class="dim" style="font-size:12px;margin:8px 0 0">Verify it outside Assay with the public key from
+        <span class="mono">GET /api/v1/hallmarks/keys</span>.</p>` : emptyState("Not signed: it was never issued."));
+}
+
+function wireHallmarkActions(){
+  document.querySelectorAll("[data-hm-approve]").forEach(b => b.onclick = () => runAction({
+    title:"Approve this hallmark?",
+    body:"Every check runs again under the policy in force. You may not be the artifact's author.",
+    extra:`<label for="hmc">Comment</label><textarea id="hmc" data-field="comment" rows="3"></textarea>`,
+    path:`/api/v1/hallmarks/${encodeURIComponent(b.dataset.hmApprove)}/approve`,
+    payload: f => ({ comment: f.comment || null }), confirm:"Approve", success:"Hallmark approved.",
+  }));
+  document.querySelectorAll("[data-hm-reject]").forEach(b => b.onclick = () => runAction({
+    title:"Reject this hallmark?", body:"A rejected hallmark never serves. Say why.",
+    extra:`<label for="hmr">Comment (required)</label><textarea id="hmr" data-field="comment" rows="3"></textarea>`,
+    path:`/api/v1/hallmarks/${encodeURIComponent(b.dataset.hmReject)}/reject`,
+    payload: f => ({ comment: f.comment || "" }), confirm:"Reject", danger:true, success:"Hallmark rejected.",
+  }));
+  document.querySelectorAll("[data-hm-revoke]").forEach(b => b.onclick = () => runAction({
+    title:"Revoke this hallmark?",
+    body:"It stops serving at once. Its routes fall back to their previous valid hallmark, or refuse, as the policy says.",
+    extra:`<label for="hmv">Reason (required)</label><textarea id="hmv" data-field="reason" rows="3"></textarea>`,
+    path:`/api/v1/hallmarks/${encodeURIComponent(b.dataset.hmRevoke)}/revoke`,
+    payload: f => ({ reason: f.reason || "" }), confirm:"Revoke", danger:true, success:"Hallmark revoked.",
+  }));
+}
+
+/* ------------------------------------------------------------------- Routes */
+function trafficBars(route){
+  const hm = route.hallmarks || {};
+  const entries = Object.entries(route.traffic || {});
+  if(!entries.length) return `<span class="dim">no traffic</span>`;
+  return entries.map(([id, w]) => {
+    const info = hm[id] || {};
+    const tone = info.serves === false ? "bad" : (id === route.current ? "ok" : "warn");
+    return `<div style="display:flex;align-items:center;gap:8px;margin:3px 0">
+      <span style="flex:0 0 120px;height:8px;border-radius:4px;background:var(--line);overflow:hidden">
+        <span style="display:block;height:100%;width:${Math.max(0, Math.min(100, Number(w)))}%;background:var(--${tone === "ok" ? "ok" : tone === "bad" ? "bad" : "warn"})"></span></span>
+      <span class="mono">${esc(Number(w).toFixed(0))}%</span> ${hallmarkLink(id)}
+      ${info.version != null ? `<span class="dim">v${esc(String(info.version))}</span>` : ""}
+      ${info.serves === false ? badge("does not serve", "bad") : ""}</div>`;
+  }).join("");
+}
+
+PAGES.routes = {
+  title: "Routes",
+  intro: "The names callers use. A route points at hallmarks, never at artifacts, and moves only by promote and rollback.",
+  async render(){
+    const parts = routeParams();
+    if(parts.length) return routeDetail(parts.join("/"));
+    const d = await api.get("/api/v1/routes", 4000);
+    const rows = d.routes || [];
+    return card("Routes", table([
+      { label:"Route", sort:r => r.name, render:r => routeLink(r.name) },
+      { label:"Kind", sort:r => r.kind, render:r => kindBadge(r.kind) },
+      { label:"Traffic", render:r => trafficBars(r) },
+      { label:"Shadow", sort:r => (r.shadow || []).length,
+        render:r => (r.shadow || []).length ? (r.shadow || []).map(hallmarkLink).join(" ") : NA },
+      { label:"Revision", sort:r => r.revision, render:r => `<span class="mono">${esc(String(r.revision))}</span>` },
+      { label:"Changed", sort:r => r.updated_at, render:r => when(r.updated_at) },
+    ], rows, { id:"routes", sortKey:"Route", sortDir:"asc",
+               empty:"No routes yet: a route is written by the first promotion under a hallmark." }),
+      { flush:true, sub:"GET /api/v1/routes" });
+  },
+  wire(){ wireRouteActions(); }
+};
+
+async function routeDetail(name){
+  const r = await api.get(`/api/v1/routes/${routePath(name)}?history=50`, 0);
+  const hm = r.hallmarks || {};
+  const head = `<div class="grid g4">
+      ${kpi("Kind", kindBadge(r.kind), `revision ${esc(String(r.revision))}`)}
+      ${kpi("Current", hallmarkLink(r.current), r.current && hm[r.current] ? `v${esc(String(hm[r.current].version))}` : "nothing serves")}
+      ${kpi("Previous", hallmarkLink(r.previous), r.previous && hm[r.previous] ? `v${esc(String(hm[r.previous].version))}` : "&nbsp;")}
+      ${kpi("Changed", when(r.updated_at), r.updated_by ? `by <span class="mono">${esc(r.updated_by)}</span>` : "&nbsp;")}
+    </div>
+    <div style="margin-top:12px">${trafficBars(r)}</div>
+    ${(r.shadow || []).length ? `<p style="margin:8px 0 0"><span class="dim">Shadow:</span> ${(r.shadow || []).map(hallmarkLink).join(" ")}</p>` : ""}
+    <div class="actions" style="margin-top:12px">
+      <button class="btn" data-route-rollback="${esc(r.name)}">Roll back…</button>
+      ${r.kind === "prompt" ? `<button class="btn pri" data-route-promote="${esc(r.name)}">Promote a hallmark…</button>` : ""}
+      ${r.kind === "model" ? `<a class="btn" href="#/deployments">Deploy a version</a>` : ""}
+    </div>`;
+
+  const named = Object.entries(hm).map(([id, info]) => ({ id, ...info }));
+  const hallmarks = table([
+    { label:"Hallmark", render:x => hallmarkLink(x.id) + forcedBadge(x) },
+    { label:"Version", render:x => x.version != null ? `v${esc(String(x.version))}` : NA },
+    { label:"Role", render:x => esc(x.id === r.current ? "current" : (r.traffic || {})[x.id] != null ? "traffic"
+        : (r.shadow || []).includes(x.id) ? "shadow" : x.id === r.previous ? "previous" : "—") },
+    { label:"Stage", render:x => stageBadgeOf(x.stage) },
+    { label:"Status", render:x => x.missing ? badge("missing", "bad") : hallmarkBadge(x.status) },
+    { label:"Serves", render:x => boolBadge(x.serves, "serves", "does not serve") },
+    { label:"Why not", render:x => x.problem ? `<span class="dim">${esc(x.problem)}</span>` : NA },
+  ], named, { id:"routehm", empty:"The route names no hallmark." });
+
+  const history = table([
+    { label:"Revision", sort:c => c.revision, render:c => `<span class="mono">${esc(String(c.revision))}</span>` },
+    { label:"Action", sort:c => c.action, render:c => badge(c.action, c.action === "rollback" ? "warn" : "mute") },
+    { label:"Hallmark", render:c => hallmarkLink(c.hallmark_id) },
+    { label:"Traffic", render:c => Object.entries(c.traffic || {}).map(([id, w]) =>
+        `<span class="mono">${esc(String(id).slice(0, 11))}…=${esc(Number(w).toFixed(0))}</span>`).join(" ") || NA },
+    { label:"Actor", render:c => `<span class="mono">${esc(c.actor || "—")}</span>` },
+    { label:"Reason", render:c => c.reason ? `<span class="dim">${esc(c.reason)}</span>` : NA },
+    { label:"When", sort:c => c.created_at, render:c => when(c.created_at) },
+  ], r.history || [], { id:"routehist", sortKey:"Revision", sortDir:"desc" });
+
+  const playground = r.kind !== "prompt" ? "" : card("Invoke", `
+      <p class="dim" style="margin:0 0 10px;font-size:12.5px">Calls the route exactly as a caller would:
+        the hallmark the key lands on, its prompt version, and the endpoint it was issued for.</p>
+      <label for="invvars">Variables (JSON object)</label>
+      <textarea id="invvars" rows="5" class="mono">{\n  "ticket_text": ""\n}</textarea>
+      <div class="grid g2" style="align-items:end;margin-top:8px">
+        <div><label for="invkey">Split key (optional)</label>
+          <input id="invkey" type="text" maxlength="200" placeholder="a user or session id"></div>
+        <div class="actions"><button class="btn pri" id="invgo" data-route="${esc(r.name)}">Invoke</button>
+          <button class="btn" id="invwhere" data-route="${esc(r.name)}">Where does this key land?</button></div>
+      </div>
+      <div id="invout" style="margin-top:14px"></div>`, { sub:"POST /api/v1/invoke/{route}" });
+
+  return `<p style="margin:0 0 12px"><a href="#/routes">&larr; All routes</a></p>`
+    + card(`Route ${r.name}`, head)
+    + playground
+    + card("Hallmarks it names", hallmarks, { flush:true })
+    + card("History", history, { flush:true, sub:"newest first" });
+}
+
+function invokeResult(body){
+  const out = typeof body.output === "string" ? body.output : JSON.stringify(body.output, null, 2);
+  return `<div class="verdict ${body.valid ? "pass" : "fail"}"><span class="mark" aria-hidden="true">${body.valid ? "&check;" : "!"}</span>
+      <span class="txt"><b>${body.valid ? "Valid output" : "Output misses the schema"}</b>
+      <span>${esc(body.variant)} · ${hallmarkLink(body.hallmark_id)} · ${esc(body.prompt.name)} v${esc(String(body.prompt.version))}
+        · ${esc(body.upstream.endpoint)}/${esc(body.upstream.model)}</span></span></div>
+    ${(body.problems || []).length ? `<div class="note bad" style="margin-top:8px">${body.problems.map(esc).join("<br>")}</div>` : ""}
+    <pre class="jsonview" style="margin-top:8px">${esc(out)}</pre>
+    <p class="dim" style="font-size:12px;margin:6px 0 0">${esc(String(body.usage.total_tokens))} tokens${body.usage.estimated ? " (estimated)" : ""}
+      · ${esc(Number(body.latency_ms).toFixed(1))} ms · trace <span class="mono">${esc(body.trace_id || "—")}</span>
+      ${(body.shadows || []).length ? ` · mirrored to ${body.shadows.length} shadow(s)` : ""}</p>`;
+}
+
+function wireRouteActions(){
+  document.querySelectorAll("[data-route-rollback]").forEach(b => b.onclick = () => runAction({
+    title:`Roll back ${b.dataset.routeRollback}?`,
+    body:"The route returns to its previous hallmark if that still serves, else the newest one in its history that does.",
+    extra:`<label for="rbr">Reason</label><input id="rbr" type="text" data-field="reason" value="manual rollback">`,
+    path:`/api/v1/routes/${routePath(b.dataset.routeRollback)}/rollback`,
+    payload: f => ({ reason: f.reason || "manual rollback" }), confirm:"Roll back", danger:true,
+    success:"Route rolled back.",
+  }));
+  document.querySelectorAll("[data-route-promote]").forEach(b => b.onclick = () => runAction({
+    title:`Promote on ${b.dataset.routePromote}`,
+    body:"Live traffic needs a valid production hallmark whose dependencies all still hold; a shadow also takes a staging one.",
+    extra:`<label for="pmh">Hallmark id</label><input id="pmh" type="text" data-field="hallmark_id" placeholder="hm_…">
+      <label for="pms">Strategy</label><select id="pms" data-field="strategy">
+        <option value="direct">direct — all traffic at once</option>
+        <option value="canary">canary — a share of traffic</option>
+        <option value="shadow">shadow — a copy of every call</option></select>
+      <label for="pmw">Canary share, percent</label><input id="pmw" type="number" min="1" max="100" data-field="weight" placeholder="10">`,
+    path:`/api/v1/routes/${routePath(b.dataset.routePromote)}/promote`,
+    payload: f => {
+      const p = { hallmark_id: (f.hallmark_id || "").trim(), strategy: f.strategy || "direct" };
+      if(p.strategy === "canary" && f.weight) p.weight = Number(f.weight);
+      return p;
+    },
+    confirm:"Promote", success:"Route moved.",
+  }));
+  const go = $("#invgo"), where = $("#invwhere"), out = $("#invout");
+  if(go) go.onclick = async () => {
+    let variables;
+    try { variables = JSON.parse($("#invvars").value || "{}"); }
+    catch(e){ out.innerHTML = `<div class="note bad">The variables are not JSON: ${esc(e.message)}</div>`; return; }
+    const key = ($("#invkey").value || "").trim();
+    go.disabled = true; out.innerHTML = loadingPanel("the call");
+    try {
+      const body = await postAsEngineer(`/api/v1/invoke/${routePath(go.dataset.route)}`,
+        key ? { variables, key } : { variables }, "Invoking a route is an engineer action.");
+      out.innerHTML = body ? invokeResult(body) : "";
+    } catch(e){
+      if(e.status === 401) MEMORY_KEY = "";
+      const code = e.body && e.body.error && e.body.error.code;
+      out.innerHTML = `<div class="note bad"><b>${esc(code || "refused")}</b> ${esc(e.message)}</div>`;
+    } finally { go.disabled = false; }
+  };
+  if(where) where.onclick = async () => {
+    const key = ($("#invkey").value || "").trim();
+    if(!key){ out.innerHTML = `<div class="note">Enter a split key first.</div>`; return; }
+    try {
+      const d = await api.get(`/api/v1/resolve/${routePath(where.dataset.route)}?key=${encodeURIComponent(key)}`, 0);
+      out.innerHTML = `<div class="note ${d.serves ? "" : "bad"}">Key <span class="mono">${esc(key)}</span> lands at
+        ${esc(Number(d.point).toFixed(2))} of 100, on ${hallmarkLink(d.hallmark_id)} (${esc(d.variant)},
+        ${esc(String(d.weight))}% share): ${d.serves ? "it would answer." : `refused — ${esc(d.code)}: ${esc(d.problem)}`}</div>`;
+    } catch(e){ out.innerHTML = `<div class="note bad">${esc(e.message)}</div>`; }
+  };
+}

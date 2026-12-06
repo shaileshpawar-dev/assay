@@ -365,3 +365,62 @@ def test_every_decision_table_column_can_be_filtered(api_client):
     assert len(columns) == 8
     for column in columns:
         assert " sort:" in column or " text:" in column, column
+
+
+# --------------------------------------------------------------------------- #
+# Release control: hallmarks, routes and the audit chain (docs/hallmarks.md)
+# --------------------------------------------------------------------------- #
+def _function_source(body: str, signature: str) -> str:
+    start = body.index(signature)
+    return body[start : body.index("\n}", start)]
+
+
+def test_release_pages_read_hallmarks_and_routes_from_the_api(api_client):
+    """Both pages show what the API says, and act only through its endpoints."""
+    body = _joined(api_client)
+    assert "/static/js/pages/release.js" in api_client.get("/dashboard").text
+    assert "/api/v1/hallmarks?" in _page_source(body, "hallmarks")
+    detail = _function_source(body, "async function hallmarkDetail(")
+    assert "/verify`" in detail and "v.serves" in detail and "signed_body" in detail
+    actions = _function_source(body, "function wireHallmarkActions(")
+    for verb in ("approve", "reject", "revoke"):
+        assert f"/{verb}`" in actions, verb
+
+    assert '"/api/v1/routes"' in _page_source(body, "routes")
+    wire = _function_source(body, "function wireRouteActions(")
+    for path in ("/promote`", "/rollback`", "/api/v1/invoke/", "/api/v1/resolve/"):
+        assert path in wire, path
+
+    assert api_client.get("/api/v1/routes").json() == {"count": 0, "routes": []}
+    assert api_client.get("/api/v1/hallmarks").json() == {"count": 0, "hallmarks": []}
+
+
+def test_what_may_serve_is_read_from_hallmarks_not_the_registry_stage(api_client):
+    """The release guard reads hallmarks; the registry stage is a compatibility view.
+
+    Deciding deployability from the stage would offer a deploy the API refuses,
+    and hide one it allows.
+    """
+    src = _joined(api_client)
+    assert 'const deployable = stage === "Production"' not in src
+    assert '["Staging","Production"].includes(v.stage)' not in src
+    assert 'v.stage === "Production" && !serving' not in src
+    assert "model.hallmark" in _function_source(src, "function buildLifecycle(")
+    for step in ("async function stepApproval(", "async function stepDeploy("):
+        assert "versionHallmarks(" in _function_source(src, step), step
+    assert src.count("/api/v1/hallmarks?kind=model&status=valid") == 2  # the model pages
+
+
+def test_the_audit_page_shows_whether_the_chain_holds(api_client):
+    body = _joined(api_client)
+    assert '"/api/v1/audit/verify"' in _page_source(body, "audit")
+    report = api_client.get("/api/v1/audit/verify").json()
+    assert {
+        "ok",
+        "events",
+        "head_seq",
+        "head_hash",
+        "broken_seq",
+        "reason",
+        "unchained",
+    } <= set(report)

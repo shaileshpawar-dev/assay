@@ -1,8 +1,11 @@
 PAGES.audit = {
   title: "Audit Log",
-  intro: "Recorded platform actions: who did what, to which resource, and whether it succeeded.",
+  intro: "Recorded platform actions: who did what, to which resource, and whether it succeeded. "
+       + "Every event is hash-chained to the one before it.",
   async render(){
-    const d = await api.get("/api/v1/audit", 6000);
+    const r = await loadAll({ log:"/api/v1/audit", chain:"/api/v1/audit/verify" }, 6000);
+    if(!r.log.ok) return errorState(r.log.error, "audit");
+    const d = r.log.data;
     const entries = d.entries || [];
     const actions = [...new Set(entries.map(e => e.action).filter(Boolean))].sort();
     const filter = `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
@@ -12,9 +15,32 @@ PAGES.audit = {
         ${actions.map(a => `<option>${esc(a)}</option>`).join("")}</select>
       <span class="dim" id="auditcount">${entries.length} entr${entries.length===1?"y":"ies"}</span></div>`;
     window.__audit = entries;
-    return filter + `<div id="audittbl">${auditTable(entries)}</div>`;
+    return chainCard(r.chain) + filter + `<div id="audittbl">${auditTable(entries)}</div>`;
   }
 };
+/* The hash chain, walked by the API on every load. A tail rewritten with every
+   hash recomputed would still pass the walk, so the head hash is shown, whole
+   on copy, to compare with the copy the log store kept. */
+function chainCard(res){
+  if(!res || !res.ok) return card("Hash chain",
+    errorState(`audit verify: ${res ? res.error : "no answer"}`, "audit"));
+  const c = res.data;
+  const at = c.broken_seq != null ? `sequence ${c.broken_seq}` : "an event outside the sequence";
+  const verdict = c.ok
+    ? `<div class="verdict pass"><span class="mark" aria-hidden="true">&check;</span>
+        <span class="txt"><b>CHAIN INTACT</b><span>${esc(String(c.events))} event(s) verified in order:
+          none edited, deleted or reordered.</span></span></div>`
+    : `<div class="verdict fail"><span class="mark" aria-hidden="true">!</span>
+        <span class="txt"><b>CHAIN BROKEN</b><span>at ${esc(at)}${c.broken_id != null
+          ? ` (event ${esc(String(c.broken_id))})` : ""}: ${esc(c.reason || "no reason given")}</span></span></div>`;
+  return card("Hash chain", verdict + `<div class="grid g4" style="margin-top:12px">
+      ${kpi("Events chained", int(c.events))}
+      ${kpi("Head", c.head_seq != null ? `<span class="mono">#${esc(String(c.head_seq))}</span>` : NA)}
+      ${kpi("Head hash", copyable(c.head_hash, c.head_hash ? String(c.head_hash).slice(0, 16) + "…" : null,
+            { label:"head hash" }))}
+      ${kpi("Outside the chain", int(c.unchained), c.unchained ? "written before the chain existed" : "&nbsp;")}
+    </div>`, { sub:"GET /api/v1/audit/verify" });
+}
 /* The Resource and Status columns read `e.resource` and `e.status`, which this
    API has never returned -- both rendered empty on every row since the page was
    written. The audit payload carries resource_type/resource_id and `outcome`. */
