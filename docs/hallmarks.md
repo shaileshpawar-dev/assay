@@ -217,8 +217,24 @@ fails to apply the change, the route is written back, with a reason that says
 so. A deployment that succeeds settles the route: its hallmark becomes
 `current`, and the one before it `previous`.
 
-**Prompt routes** are promoted directly by the API: `direct`, `canary` with a
-weight, or `shadow`. Stepped canaries arrive with the gateway in Phase 3.
+**Prompt routes** have nothing to load, so each move is one route write,
+atomic by construction (`assay/release/promotion.py`):
+
+- `direct` (and `blue_green`, which is the same thing here): all traffic to the
+  hallmark; the one it replaces becomes `previous`.
+- `canary`: `weight` percent of the traffic to the hallmark (by default the
+  first of `deployment.canary_steps`), the rest staying on `current`. Promote
+  again with a larger weight, or `direct`, to finish. A weight of 100 is
+  `direct`.
+- `shadow`: the hallmark receives a copy of every call. It needs live traffic
+  to copy, and accepts a `staging` hallmark.
+
+Besides being valid for the route and stage, the hallmark's dependencies must
+all still hold when it is promoted -- policy, golden sets, upstream -- so a
+route never starts serving under a hallmark the next sweep would find stale.
+A refusal is `promotion_refused` (409). A promotion made from an out-of-date
+read of the route is `route_conflict` (409). Stepped canaries that advance on
+their own arrive with the gateway in Phase 3.
 
 The registry's stages stay as the compatibility view, which the release
 controller moves to match. Moving a version up a stage directly is refused
@@ -354,28 +370,52 @@ re-issuing does not make its evidence younger.
 ## Invoke
 
 `POST /api/v1/invoke/{route}`, with `{"variables": {...}}` and an optional
-`request_id`:
+`key` (`assay/release/invoke.py`):
 
-1. Resolve the route: the request id is hashed onto the traffic split, so one
-   caller always sees one version.
-2. Check the hallmark, as above.
-3. Validate the variables and render the prompt version the hallmark names,
-   inside the Phase 1 sandbox.
-4. Call the route's upstream, an OpenAI-compatible endpoint from
-   configuration (`invoke.endpoints`; Ollama locally), with the prompt's
-   generation parameters.
-5. Check the output against the prompt's output schema. Phase 2 reports the
-   result; Phase 3's guardrails act on it.
-6. Mirror the request to any shadow hallmarks after answering. A failing
-   shadow never affects the caller.
+1. Place the call on the route's traffic. The split key -- `key`, else the
+   request id (`X-Request-ID`) -- is hashed with the route name to a point in
+   [0, 100), and the hallmarks, ordered by id, take consecutive shares of that
+   range by weight. One key always lands on the same hallmark while the
+   traffic is unchanged, so a user or session id holds one caller on one
+   variant; and a canary that grows keeps every caller it already had.
+2. Check the hallmark with the release guard, as above.
+3. Check that the route still calls the endpoint the hallmark names, serving
+   the model it names; if configuration changed, the call is refused with
+   `hallmark_stale` rather than sent to an upstream the decision was not made
+   on. Check that the prompt version's record still bears the hallmark's
+   digest -- the guard's answer may be a couple of seconds old, this is not.
+4. Validate the variables and render the version inside the Phase 1 sandbox:
+   `prompt_render_failed` (422) before anything is called.
+5. Call the endpoint, an OpenAI-compatible `/chat/completions` from
+   configuration (`invoke.endpoints`; Ollama or vLLM locally), with the
+   version's system prompt and generation parameters. No retries and no
+   redirects; a failure is `upstream_failed` (502), naming the endpoint but not
+   its URL.
+6. Check the output against the version's output schema. Phase 2 reports the
+   result -- `valid`, and the `problems` when it is not -- and returns the
+   output either way; Phase 3's guardrails act on it.
+7. Trace the call (`llm_traces`) with the hallmark, route, variant, digest,
+   endpoint and split key, and count it in the LLM metrics.
+8. After the answer is sent, mirror the variables to the route's shadow
+   hallmarks. Their answers are traced as `shadow`, never returned; a shadow
+   that is refused or fails changes nothing for the caller.
 
-The response names the hallmark, the prompt's version and digest, the
-variant, the latency and the token counts. Every call is traced with its
-hallmark id. Endpoints come only from configuration, never from a request, so
-the API cannot be pointed at an arbitrary URL.
+The response names the hallmark, its stage, the prompt's name, version and
+digest, the endpoint and model, the variant (`primary` or `canary`), the
+split point, the output, the token usage (marked `estimated` when the endpoint
+reported none), the latency, the cost and the trace id. Endpoints come only
+from configuration, never from a request, so the API cannot be pointed at an
+arbitrary URL.
 
-`GET /api/v1/resolve/{route}?request_id=` answers what would serve the
-request, under the same refusals, without calling anything.
+`GET /api/v1/resolve/{route}?key=` answers where a key lands and whether that
+hallmark would answer now (`serves`, else the refusal's `code` and
+`problem`), without rendering or calling anything.
+
+For local runs and tests, `python -m assay.llmops.stub_upstream --port 18089`
+serves a stub of the endpoint -- it is not a language model. It answers the
+example prompt's schema with a summary cut from the request, echoes plain
+text for the model name `stub-text`, and fails with HTTP 500 for `stub-error`.
+The test profile points its `stub` endpoint at it.
 
 ## Audit chain (I10)
 
@@ -410,15 +450,19 @@ upgraded. They are tamper-evident from that moment on, not before.
 | `POST /api/v1/hallmarks/{id}/revoke` | approver | Withdraw a valid hallmark; its routes react as `on_stale` says |
 | `GET /api/v1/hallmarks/keys` | viewer | The public keys, for verifying hallmarks outside Assay |
 | `GET /api/v1/routes`, `GET /api/v1/routes/{route}` | viewer | Routes, with their hallmarks and history |
-| `POST /api/v1/routes/{route}/promote` | engineer | Move a route to a hallmark: direct, canary or shadow (for a model, a deployment job: 202) |
+| `POST /api/v1/routes/{route}/promote` | engineer | Move a route to a hallmark. A model route: a deployment job (202). A prompt route: `direct`, `canary` with `weight`, or `shadow`, moved at once (200) |
 | `POST /api/v1/routes/{route}/rollback` | engineer | Return the route to its previous valid hallmark |
-| `POST /api/v1/invoke/{route}` | engineer | Render the hallmarked prompt and call its upstream |
-| `GET /api/v1/resolve/{route}` | viewer | What would serve a request, under the same refusals |
+| `POST /api/v1/invoke/{route}` | engineer | Render the hallmarked prompt and call its upstream: 200 with `valid`; 404 `route_not_found`; 409 `no_valid_hallmark` or `hallmark_stale`; 422 `prompt_render_failed`; 502 `upstream_failed` |
+| `GET /api/v1/resolve/{route}?key=` | viewer | Where a split key lands, and whether it would be served |
 | `GET /api/v1/audit/verify` | viewer | Verify the audit hash chain |
 
 On the command line: `assay hallmarks list|show|verify|request|revoke`,
 `assay hallmarks force` (CLI only), `assay keys show|rotate`,
-`assay routes list|show <route> [--history N]`, `assay release adopt`,
+`assay routes list|show <route> [--history N]`,
+`assay routes promote <route> <hallmark> [--strategy] [--weight]` (prompt
+routes), `assay routes rollback <route>`, `assay routes invoke <route>
+[--vars JSON] [--var name=value] [--key]`, `assay routes resolve <route> <key>`,
+`assay release adopt`,
 `assay release sweep [--deep] [--dry-run]` and `assay audit verify`. `assay deploy` takes `--hallmark`; `--force` is gone, and
 says how to issue a forced hallmark and deploy under it instead.
 
@@ -486,8 +530,10 @@ B15 and B16 are additions to the blueprint's matrix.
 - **Unit**: signing (a changed byte, a wrong key, rotation), status moves,
   checks per kind, staleness rules, route resolution, the audit chain (edit,
   delete, reorder).
-- **Property**: any change to a signed body fails verification; the request-id
-  split serves each hallmark close to its weight.
+- **Property**: any change to a signed body fails verification; the split
+  serves each hallmark close to its weight, one key always lands on one
+  hallmark whatever order the weights are in, and a growing canary keeps every
+  caller it had.
 - **Integration**: every endpoint above, and every refusal code reachable;
   invoke against a local stub of an OpenAI-compatible server.
 - **Bypass matrix**: one named test per closed row, and the table check.

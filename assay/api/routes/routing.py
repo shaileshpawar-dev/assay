@@ -3,25 +3,28 @@
 A route is the name callers use: a model's endpoint, or a prompt's target
 route. It points at hallmarks, never at artifacts, and moves only through
 promote and rollback. A model route is promoted by a deployment job, so every
-strategy, health gate and rollback of the deployment manager applies.
+strategy, health gate and rollback of the deployment manager applies. A
+prompt route has nothing to load, so it moves in one audited route write
+(:mod:`assay.release.promotion`).
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Body, Query, Request
+from fastapi import APIRouter, Body, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from assay.api.routes.deployments import submit_deployment
 from assay.api.security import request_actor
-from assay.core.exceptions import HallmarkError
+from assay.core.exceptions import HallmarkError, PromotionRefusedError
 from assay.deployment.manager import get_deployment_manager
 from assay.release.guard import hallmark_problem
 from assay.release.hallmarks import get_hallmark_store
+from assay.release.promotion import PromptRoutes
 from assay.release.routes import Route, get_route_store
 from assay.schemas.common import DeploymentStrategy
-from assay.schemas.deployment import DeploymentRequest, RollbackResult
+from assay.schemas.deployment import DeploymentRequest
 
 router = APIRouter(prefix="/api/v1/routes", tags=["routes"])
 
@@ -32,6 +35,8 @@ class PromoteBody(BaseModel):
     hallmark_id: str = Field(pattern=r"^hm_[0-9a-f]{32}$")
     strategy: DeploymentStrategy | None = None
     canary_steps: list[int] | None = None
+    # A prompt canary's share of traffic; a model canary follows canary_steps.
+    weight: float | None = Field(default=None, gt=0, le=100)
     reason: str = Field(default="", max_length=500)
 
 
@@ -77,11 +82,16 @@ def list_routes() -> dict[str, Any]:
 
 
 @router.post("/{route:path}/promote", status_code=202, summary="Move a route to a hallmark")
-def promote(route: str, payload: PromoteBody, request: Request) -> dict[str, Any]:
-    """For a model route, a deployment job under the hallmark (202).
+def promote(
+    route: str, payload: PromoteBody, request: Request, response: Response
+) -> dict[str, Any]:
+    """For a model route, a deployment job under the hallmark (202). For a prompt
+    route, the route itself, moved at once (200).
 
     Live strategies need a production hallmark; ``shadow`` also accepts a
-    staging one (I6). The strategy defaults to the environment's.
+    staging one (I6). A model route's strategy defaults to the environment's; a
+    prompt route's to ``direct``. A prompt canary takes ``weight`` percent of
+    the traffic (by default the first of the canary steps).
     """
     record = get_hallmark_store().get(payload.hallmark_id)
     if record.scope.route != route:
@@ -90,10 +100,26 @@ def promote(route: str, payload: PromoteBody, request: Request) -> dict[str, Any
             hallmark=record.id,
             route=route,
         )
-    if record.artifact.kind != "model":
-        raise HallmarkError(
-            f"route {route!r} is a {record.artifact.kind} route; only model routes are "
-            "promoted so far",
+    if record.artifact.kind == "prompt":
+        if payload.canary_steps is not None:
+            raise PromotionRefusedError(
+                "a prompt route takes a canary's share as weight, not canary_steps",
+                route=route,
+            )
+        strategy = payload.strategy.value if payload.strategy is not None else "direct"
+        moved = PromptRoutes().promote(
+            route,
+            record,
+            strategy=strategy,
+            weight=payload.weight,
+            actor=request_actor(request),
+            reason=payload.reason,
+        )
+        response.status_code = 200
+        return {"strategy": strategy, "hallmark_id": record.id, "route": _view(moved)}
+    if payload.weight is not None:
+        raise PromotionRefusedError(
+            "weight is a prompt canary's share; a model canary follows canary_steps",
             route=route,
         )
     return submit_deployment(
@@ -109,26 +135,34 @@ def promote(route: str, payload: PromoteBody, request: Request) -> dict[str, Any
     )
 
 
-@router.post(
-    "/{route:path}/rollback", response_model=RollbackResult, summary="Roll a route back"
-)
+@router.post("/{route:path}/rollback", summary="Roll a route back")
 def rollback(
     route: str,
     request: Request,
     payload: RouteRollbackBody = Body(default=RouteRollbackBody()),
-) -> RollbackResult:
+) -> dict[str, Any]:
     """Return the route to its previous hallmark if that is still valid, else the
-    newest valid production hallmark in its history; refuse if there is none."""
+    newest valid production hallmark in its history; refuse if there is none.
+
+    A model route rolls back through the deployment manager, whose result this
+    returns; a prompt route answers with the route as it now stands.
+    """
     current = get_route_store().get(route)
-    if current.kind != "model":
-        raise HallmarkError(
-            f"route {route!r} is a {current.kind} route; only model routes are rolled back "
-            "so far",
-            route=route,
-        )
-    return get_deployment_manager().rollback(
-        endpoint_name=route, reason=payload.reason, actor=request_actor(request)
+    actor = request_actor(request)
+    if current.kind == "prompt":
+        done = PromptRoutes().rollback(route, actor=actor, reason=payload.reason)
+        return {
+            "succeeded": True,
+            "rolled_back_from": done.rolled_back_from,
+            "rolled_back_to": done.rolled_back_to.id,
+            "version": done.rolled_back_to.artifact.version,
+            "reason": payload.reason,
+            "route": _view(done.route),
+        }
+    result = get_deployment_manager().rollback(
+        endpoint_name=route, reason=payload.reason, actor=actor
     )
+    return result.model_dump(mode="json")
 
 
 @router.get("/{route:path}", summary="One route, its hallmarks and its history")

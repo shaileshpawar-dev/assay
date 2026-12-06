@@ -90,6 +90,7 @@ def clean_singletons(db):
     import assay.release.decisions as decisions
     import assay.release.guard as release_guard
     import assay.release.hallmarks as hallmarks
+    import assay.release.invoke as release_invoke
     import assay.release.routes as release_routes
     import assay.retraining.trigger as retraining_trigger
     from assay.monitoring.metrics import reset_metrics
@@ -117,6 +118,7 @@ def clean_singletons(db):
         (decisions, "_SERVICE"),
         (release_routes, "_STORE"),
         (release_guard, "_GUARD"),
+        (release_invoke, "_SERVICE"),
     ]
     for module, attribute in modules:
         setattr(module, attribute, None)

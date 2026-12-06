@@ -242,6 +242,13 @@ class RouteConflictError(HallmarkError):
     http_status = 409
 
 
+class PromotionRefusedError(HallmarkError):
+    """A route cannot move to this hallmark: it does not serve, or the route is not ready."""
+
+    code = "promotion_refused"
+    http_status = 409
+
+
 class AliasDirectMoveError(HallmarkError):
     """Stages and routes move only through promote and rollback."""
 
@@ -354,6 +361,13 @@ class LLMProviderError(LLMError):
 class LLMRateLimitError(LLMProviderError):
     code = "llm_rate_limited"
     http_status = 429
+
+
+class UpstreamError(LLMProviderError):
+    """A prompt route's configured endpoint failed to answer (docs/hallmarks.md, Invoke)."""
+
+    code = "upstream_failed"
+    http_status = 502
 
 
 class PromptNotFoundError(LLMError):

@@ -167,6 +167,11 @@ pass (drift → retrain, with no retraining loop).
   or the registry fallback -- is checked against one before its model file is
   loaded, and that file must still hash to its record. Revoking a hallmark
   stops its route at once. See [hallmarks.md](docs/hallmarks.md).
+- **Prompts serve the same way.** `POST /api/v1/invoke/{route}` renders only
+  the prompt version a valid hallmark covers, and calls only the endpoint and
+  model the hallmark was issued for. A prompt record edited after its
+  decision, or a policy, golden set or endpoint that changed since, makes the
+  hallmark stale, and the route falls back or refuses as the policy says.
 - **Production means "beat the live version".** Approval into Production
   re-runs the thresholds and requires a margin over the live version on shared
   held-out rows.
@@ -255,6 +260,13 @@ GET  /api/v1/monitoring/summary?model=…
 POST /api/v1/drift/scan?model=…
 GET  /api/v1/retraining/trigger/evaluate?model=…
 POST /api/v1/retraining/run                    {model_name, dataset_version?}
+
+POST /api/v1/hallmarks                        {kind, name, version, stage, golden_set?}
+GET  /api/v1/routes/{route}                    what a route serves, and its history
+POST /api/v1/routes/{route}/promote            {hallmark_id, strategy?, weight?}
+POST /api/v1/routes/{route}/rollback           {reason?}
+POST /api/v1/invoke/{route}                    {variables, key?} → output, valid, hallmark
+GET  /api/v1/resolve/{route}?key=…             where a split key lands; calls nothing
 
 GET  /api/v1/jobs   /api/v1/jobs/{id}   /api/v1/jobs/{id}/logs
 POST /api/v1/jobs/{id}/cancel   /api/v1/jobs/{id}/retry

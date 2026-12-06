@@ -73,12 +73,12 @@ Design: [hallmarks.md](hallmarks.md).
 - [x] Hallmarks signed with Ed25519; verification checks the signature, the record and every dependency
 - [x] One decision service issues hallmarks for models and prompts, check by check, with separation of duties where a human is required
 - [x] Routes owned by Assay: they move only through promote and rollback, and a direct stage move is refused with `alias_direct_move`
-- [ ] Every serving path resolves through a valid hallmark: prediction, pins, the registry fallback and invoke
+- [x] Every serving path resolves through a valid hallmark: prediction, pins, the registry fallback and invoke
 - [x] Staleness engine, with the policy's `on_stale`: fallback or refuse
-- [ ] `POST /api/v1/invoke/{route}` serves prompt routes from an OpenAI-compatible endpoint
+- [x] `POST /api/v1/invoke/{route}` serves prompt routes from an OpenAI-compatible endpoint
 - [x] Hash-chained audit log, with verification
 - [ ] Every bypass-matrix row closed so far has a passing named test
-- [ ] Editing a prompt behind a live route triggers fallback or refusal, per policy
+- [x] Editing a prompt behind a live route triggers fallback or refusal, per policy
 - [x] A tampered hallmark or audit event fails verification
 
 ## Out of scope

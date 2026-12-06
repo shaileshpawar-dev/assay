@@ -26,6 +26,7 @@ from assay.api.routes import (
     experiments,
     hallmarks,
     health,
+    invoke,
     jobs,
     llm,
     models,
@@ -349,6 +350,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(policies.router)
     app.include_router(hallmarks.router)
     app.include_router(routing.router)
+    app.include_router(invoke.router)
 
     # The console is a handful of static assets rather than one giant inlined
     # file. Mounted read-only from inside the image; the auth middleware

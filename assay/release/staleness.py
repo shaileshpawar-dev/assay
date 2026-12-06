@@ -41,13 +41,13 @@ from assay.core.logging import get_logger
 from assay.core.utils import utcnow_iso
 from assay.registry.artifacts import Artifact, ArtifactRepository
 from assay.release.dependencies import check_dependencies, policy_for_scope
-from assay.release.guard import hallmark_problem
 from assay.release.hallmarks import (
     Hallmark,
     HallmarkStatus,
     HallmarkStore,
     get_hallmark_store,
 )
+from assay.release.promotion import previous_valid
 from assay.release.routes import Route, RouteStore, get_route_store
 
 if TYPE_CHECKING:
@@ -375,27 +375,14 @@ class StalenessEngine:
     def _fallback_target(self, route: Route, record: Hallmark) -> Hallmark | None:
         """The previous hallmark if it serves, else the newest one in the route's
         history that does."""
-        candidates: list[str | None] = [route.previous]
-        for change in self.routes.history(route.name, limit=200):
-            candidates += [change.current, *change.traffic]
-        now = utcnow_iso()
-        for hallmark_id in dict.fromkeys(h for h in candidates if h and h != record.id):
-            candidate = self.store.find(hallmark_id)
-            if candidate is None or candidate.scope.stage != "production":
-                continue
-            problem = hallmark_problem(
-                candidate,
-                route=route.name,
-                kind=candidate.artifact.kind,
-                name=candidate.artifact.name,
-                stages=("production",),
-                keyring=self.store.keyring,
-                repository=self.repository,
-                now=now,
-            )
-            if problem is None:
-                return candidate
-        return None
+        return previous_valid(
+            route,
+            exclude={record.id},
+            routes=self.routes,
+            hallmarks=self.store,
+            repository=self.repository,
+            settings=self.settings,
+        )
 
 
 # --------------------------------------------------------------------------- #

@@ -313,6 +313,99 @@ def cmd_routes_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_routes_promote(args: argparse.Namespace) -> int:
+    from assay.release.hallmarks import get_hallmark_store
+    from assay.release.promotion import PromptRoutes
+
+    record = get_hallmark_store().get(args.hallmark_id)
+    if record.artifact.kind != "prompt":
+        print(
+            "a model route moves through a deployment, so every strategy and health gate "
+            f"applies: `assay deploy` or POST /api/v1/routes/{args.route}/promote",
+            file=sys.stderr,
+        )
+        return 2
+    route = PromptRoutes().promote(
+        args.route,
+        record,
+        strategy=args.strategy,
+        weight=args.weight,
+        actor="cli",
+        reason=args.reason or "",
+    )
+    if args.json:
+        _out(route.model_dump(mode="json"), as_json=True)
+        return 0
+    traffic = ", ".join(f"{h}={w:g}" for h, w in route.traffic.items()) or "-"
+    print(
+        f"route {route.name} is at revision {route.revision}: current {route.current or '-'}"
+        f"  traffic {traffic}"
+        + (f"  shadow {', '.join(route.shadow)}" if route.shadow else "")
+    )
+    return 0
+
+
+def cmd_routes_rollback(args: argparse.Namespace) -> int:
+    from assay.deployment.manager import get_deployment_manager
+    from assay.release.promotion import PromptRoutes
+    from assay.release.routes import get_route_store
+
+    route = get_route_store().get(args.route)
+    if route.kind == "prompt":
+        done = PromptRoutes().rollback(args.route, actor="cli", reason=args.reason)
+        print(
+            f"route {args.route}: {done.rolled_back_from or '-'} -> {done.rolled_back_to.id} "
+            f"({done.rolled_back_to.artifact.key})"
+        )
+        return 0
+    result = get_deployment_manager().rollback(
+        endpoint_name=args.route, reason=args.reason, actor="cli"
+    )
+    print(
+        f"route {args.route}: v{result.rolled_back_from} -> v{result.rolled_back_to}  "
+        f"succeeded {result.succeeded}  {result.message}"
+    )
+    return 0 if result.succeeded else 2
+
+
+def _variables(args: argparse.Namespace) -> dict[str, Any]:
+    variables: dict[str, Any] = {}
+    if args.vars:
+        loaded = json.loads(args.vars)
+        if not isinstance(loaded, dict):
+            raise SystemExit("--vars must be a JSON object")
+        variables.update(loaded)
+    for item in args.var or []:
+        name, sep, value = item.partition("=")
+        if not sep or not name:
+            raise SystemExit(f"--var takes name=value, not {item!r}")
+        variables[name] = value
+    return variables
+
+
+def cmd_routes_invoke(args: argparse.Namespace) -> int:
+    from assay.core.logging import new_request_id
+    from assay.release.invoke import get_invoke_service
+
+    request_id = new_request_id()
+    service = get_invoke_service()
+    variables = _variables(args)
+    result = service.invoke(
+        args.route, variables, key=args.key or request_id, request_id=request_id
+    )
+    _out(result.view(), as_json=True)
+    if result.shadows:
+        service.mirror(args.route, result.shadows, variables, request_id=request_id)
+    return 0 if result.valid else 3
+
+
+def cmd_routes_resolve(args: argparse.Namespace) -> int:
+    from assay.release.invoke import get_invoke_service
+
+    _out(get_invoke_service().resolve(args.route, args.key), as_json=True)
+    return 0
+
+
 def cmd_routes_show(args: argparse.Namespace) -> int:
     from assay.release.hallmarks import get_hallmark_store
     from assay.release.routes import get_route_store
@@ -1378,6 +1471,41 @@ def build_parser() -> argparse.ArgumentParser:
     rshow.add_argument("route")
     rshow.add_argument("--history", type=int, default=20)
     rshow.set_defaults(func=cmd_routes_show)
+    rpromote = routes_sub.add_parser(
+        "promote", help="move a prompt route to a hallmark: direct, canary or shadow"
+    )
+    rpromote.add_argument("route")
+    rpromote.add_argument("hallmark_id")
+    rpromote.add_argument(
+        "--strategy", choices=["direct", "blue_green", "canary", "shadow"], default="direct"
+    )
+    rpromote.add_argument(
+        "--weight", type=float, help="a canary's share of traffic, in percent"
+    )
+    rpromote.add_argument("--reason")
+    rpromote.set_defaults(func=cmd_routes_promote)
+    rrollback = routes_sub.add_parser(
+        "rollback", help="return a route to its previous hallmark that still serves"
+    )
+    rrollback.add_argument("route")
+    rrollback.add_argument("--reason", default="manual rollback")
+    rrollback.set_defaults(func=cmd_routes_rollback)
+    rinvoke = routes_sub.add_parser(
+        "invoke", help="call a prompt route, as POST /api/v1/invoke/{route} does"
+    )
+    rinvoke.add_argument("route")
+    rinvoke.add_argument("--vars", help="the variables, as a JSON object")
+    rinvoke.add_argument(
+        "--var", action="append", metavar="NAME=VALUE", help="one string variable (repeatable)"
+    )
+    rinvoke.add_argument("--key", help="the split key (default: a new request id)")
+    rinvoke.set_defaults(func=cmd_routes_invoke)
+    rresolve = routes_sub.add_parser(
+        "resolve", help="where a split key lands on a prompt route; calls nothing"
+    )
+    rresolve.add_argument("route")
+    rresolve.add_argument("key")
+    rresolve.set_defaults(func=cmd_routes_resolve)
 
     # release
     release = sub.add_parser("release", help="release control")
