@@ -70,8 +70,8 @@ their own routes (Phase 7), where only the model changes.
 |---|---|---|
 | Calls | The endpoint in `invoke.endpoints`, as in Phase 2 | The LiteLLM proxy, with Assay's service key, to the hallmark's own model group |
 | Deployments | None | One per hallmark a route names, written and removed by the controller |
-| Budgets | Assay sums the route's cost per window and refuses | A tag budget per route, rendered from the policy |
-| Guardrails | Assay's built-in checks, in process | LiteLLM's built-in content filter, rendered from the policy |
+| Budgets | Assay sums the route's cost per window and refuses | Assay's own check first, then a tag budget per route, rendered from the policy |
+| Guardrails | Assay's built-in checks, in process | Assay's own checks first, then LiteLLM's built-in content filter, rendered from the policy |
 | Key scoping | The upstream should be reachable only from Assay (network placement) | Governed groups only with Assay's service key; other keys are checked |
 | Cost | Assay's price table | LiteLLM's `x-litellm-response-cost` when present, else Assay's table |
 
@@ -82,21 +82,47 @@ a `litellm` item: it is about keys the gateway issues.
 **The contract** (`assay/gateway/contract.py`). Invoke hands the adapter a
 call it has already decided: the endpoint the hallmark names, the prompt as
 it is sent (masked where the guardrails mask), the version's generation
-parameters with `max_tokens` held to the cap, and the hallmark's id. The
-adapter answers with the whole reply: its text, its usage (as reported, or
-estimated and marked as such), the model, the latency and, where the answer
-streamed, the time to its first token. An adapter decides nothing:
+parameters with `max_tokens` held to the cap, the hallmark's id, the route,
+the variant and the prompt digest. The adapter answers with the whole reply:
+its text, its usage (as reported, or estimated and marked as such), the
+model, the latency and, where the answer streamed, the time to its first
+token -- and, where the gateway says, the call's cost, the deployment that
+answered and the gateway's id for the call. An adapter decides nothing:
 placement, the release guard, the budget, the guardrails, the output check
 and the trace all stay in invoke, and the trace names the adapter's provider.
 Both adapters speak the OpenAI chat-completions wire format
 (`assay/gateway/wire.py`), so they send the same request and read the same
-answer. `gateway.adapter` (`ASSAY_GATEWAY__ADAPTER`) picks the adapter, and
-admits only `direct` until the `litellm` adapter lands.
+answer. `gateway.adapter` (`ASSAY_GATEWAY__ADAPTER`) picks the adapter.
 
 Under `direct`, Assay checks the budget and guardrails at its own invoke
 boundary, as the release guard checks hallmarks. It routes nothing, balances
 nothing and issues no keys, so it is not a second gateway: the roadmap leaves
 a home-grown gateway out of scope, and LiteLLM is the gateway.
+
+**The `litellm` adapter** (`assay/gateway/litellm.py`) is configured under
+`gateway.litellm`: the proxy's `base_url`, Assay's `service_key` and the
+`master_key` (both only from the environment, as
+`ASSAY_GATEWAY__LITELLM__SERVICE_KEY` and `..._MASTER_KEY`), the
+`access_group`, and the `guardrail_name` the proxy's content filter is
+installed under. Without a service key it refuses to start
+(`configuration_error`). A call's timeout and whether it streams stay the
+hallmark's endpoint's. Assay's own budget and guardrail checks still run
+first, so the gateway's limits are a second line; its refusals mean what
+Assay's own do:
+
+| The gateway answers | Assay raises |
+|---|---|
+| A spent tag budget (`budget_exceeded`) | `budget_exceeded` (429), `Retry-After` as the gateway gives it, else 60 s; not traced, like Assay's own |
+| A content-filter block (`Content blocked: ...`) | `guardrail_blocked` (422), naming the pattern only, traced as blocked on side `gateway` |
+| 403 for the hallmark's group | `upstream_failed`: no deployment for the hallmark, or the service key cannot reach the group |
+| 401 | `upstream_failed`: the service key is not accepted |
+| Not reachable at all | `upstream_unavailable` (502) |
+
+The gateway's own error message is never passed on: it can name the key,
+and a block's can carry the text it matched. A trace of a call through the
+gateway records `gateway_deployment` and `gateway_call_id`, and
+`cost_source: gateway` when the cost is the gateway's
+(`x-litellm-response-cost`, which a streamed answer does not carry).
 
 ## Usage per hallmark
 
@@ -403,13 +429,16 @@ holds but no route needs is removed, not adopted.
   LiteLLM reads as "every model". It is reported, with the key's alias and
   never the key, as `gateway.scope_breach`.
 - The gate test calls a governed group with a team key and expects LiteLLM's
-  refusal (`Invalid model for key`).
+  refusal (403, `key_model_access_denied`).
 
 The master key is used only for admin calls, comes from the environment, and
 is never logged. Every call carries the hallmark id, route, variant and
 prompt digest in `metadata`, and the tags `assay`, `assay-route:<route>` and
-`assay-hallmark:<id>`, so LiteLLM's spend log and metrics can be cut by
-hallmark too.
+`assay-hallmark:<id>` in `metadata.tags`, so LiteLLM's spend log and metrics
+can be cut by hallmark too. LiteLLM does not pass a caller's headers on to
+the upstream, so each deployment carries the hallmark header in
+`litellm_params.extra_headers`, and the upstream's logs -- and the stub's
+faults -- still tell one hallmark's calls from another's.
 
 ### Running it
 
@@ -422,10 +451,14 @@ with `STORE_MODEL_IN_DB=True` so the controller can write deployments.
 Until those images are pulled, the `litellm` adapter is tested against a
 **fake** (`assay/gateway/fake_litellm.py`): the subset of LiteLLM's admin and
 proxy API that Assay uses, with key scoping, tag budgets, the content filter
-and the response headers. It is labelled a fake everywhere it appears, and a
-test that passes against it is not evidence about LiteLLM itself. The same
-tests run against a real proxy when `ASSAY_GATEWAY_LIVE_URL` is set, and the
-key-scoping gate item is ticked only after they pass there.
+and the response headers. It is labelled a fake everywhere it appears (each
+answer carries `x-assay-fake: litellm`), and a test that passes against it is
+not evidence about LiteLLM itself. It runs in-process as an httpx transport,
+or served for a local run with its master key from the environment
+(`ASSAY_FAKE_LITELLM_MASTER_KEY=... python -m assay.gateway.fake_litellm
+--port 14000`). The same tests run against a real proxy when
+`ASSAY_GATEWAY_LIVE_URL` is set, and the key-scoping gate item is ticked only
+after they pass there.
 
 ## Failure
 

@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
 
-from assay.core.exceptions import UpstreamError
+from assay.core.exceptions import AssayError, UpstreamError
 from assay.llmops.prompts.spec import GenerationParameters, RenderedPrompt
 from assay.llmops.providers.base import estimate_tokens
 from assay.schemas.llm import TokenUsage
@@ -24,6 +25,11 @@ from assay.schemas.llm import TokenUsage
 # The header naming the calling hallmark to the endpoint, so its logs -- and
 # the stub upstream's injected faults -- can tell one hallmark's calls apart.
 HALLMARK_HEADER = "X-Assay-Hallmark"
+
+# Reads a refusal off an error answer -- its HTTP status (None for an error
+# sent mid-stream), its body as JSON (None when it is not JSON) and its
+# headers -- and returns the error it means, or None for a plain failure.
+Refusal = Callable[[int | None, Any, httpx.Headers], AssayError | None]
 
 
 @dataclass(frozen=True)
@@ -65,38 +71,55 @@ def post_chat(
     payload: dict[str, Any],
     headers: dict[str, str],
     timeout: float,
+    *,
+    label: str | None = None,
+    refusal: Refusal | None = None,
+    unavailable: type[UpstreamError] = UpstreamError,
 ) -> Answer:
     """Send one request and read its whole answer.
 
     An endpoint asked for a stream that answers in one piece anyway is read
     as such, and no time to first token is recorded rather than one guessed.
     Failures are ``UpstreamError``, which never carries the URL: an
-    ``httpx`` error's text can.
+    ``httpx`` error's text can. ``label`` is what the messages call the
+    server (by default, the endpoint by name); ``refusal`` reads an error
+    answer that means something more than a failure, such as a gateway's
+    budget refusal; and a server that cannot be reached at all raises
+    ``unavailable``.
     """
+    label = label or f"endpoint {name!r}"
     started = time.perf_counter()  # from the request, not the client's setup
     try:
         with client.stream(
             "POST", url, json=payload, headers=headers, timeout=timeout
         ) as response:
             if response.status_code >= 400:
-                raise UpstreamError(
-                    f"endpoint {name!r} answered HTTP {response.status_code}",
+                raise _refused(
+                    refusal, response.status_code, response.read(), response.headers
+                ) or UpstreamError(
+                    f"{label} answered HTTP {response.status_code}",
                     endpoint=name,
                     status=response.status_code,
                 )
             if response.headers.get("content-type", "").startswith("text/event-stream"):
-                text, usage, ttft_ms = read_stream(name, response, started, timeout)
+                text, usage, ttft_ms = read_stream(
+                    name, response, started, timeout, label=label, refusal=refusal
+                )
             else:
-                text, usage = read_answer(name, response.read())
+                text, usage = read_answer(name, response.read(), label=label)
                 ttft_ms = None
             response_headers = response.headers
+    except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+        raise unavailable(
+            f"{label} could not be reached ({type(exc).__name__})", endpoint=name
+        ) from None
     except httpx.TimeoutException:
         raise UpstreamError(
-            f"endpoint {name!r} did not answer within {timeout:g}s", endpoint=name
+            f"{label} did not answer within {timeout:g}s", endpoint=name
         ) from None
     except httpx.HTTPError as exc:
         raise UpstreamError(
-            f"endpoint {name!r} could not be reached ({type(exc).__name__})", endpoint=name
+            f"{label} could not be reached ({type(exc).__name__})", endpoint=name
         ) from None
     latency_ms = (time.perf_counter() - started) * 1000.0
     return Answer(
@@ -108,7 +131,23 @@ def post_chat(
     )
 
 
-def read_answer(name: str, raw: bytes) -> tuple[str, Any]:
+def _refused(
+    refusal: Refusal | None, status: int | None, raw: Any, headers: httpx.Headers
+) -> AssayError | None:
+    """What ``refusal`` makes of an error answer, if anything. ``raw`` is the
+    body as bytes, or a stream event already read as JSON."""
+    if refusal is None:
+        return None
+    body = raw
+    if isinstance(raw, bytes):
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            body = None
+    return refusal(status, body, headers)
+
+
+def read_answer(name: str, raw: bytes, *, label: str | None = None) -> tuple[str, Any]:
     """The text and usage block of an answer that came in one piece."""
     try:
         body = json.loads(raw)
@@ -117,13 +156,20 @@ def read_answer(name: str, raw: bytes) -> tuple[str, Any]:
         text = None
     if not isinstance(text, str):
         raise UpstreamError(
-            f"endpoint {name!r} did not answer in the chat-completions format", endpoint=name
+            f"{label or f'endpoint {name!r}'} did not answer in the chat-completions format",
+            endpoint=name,
         )
     return text, body.get("usage")
 
 
 def read_stream(
-    name: str, response: httpx.Response, started: float, timeout: float
+    name: str,
+    response: httpx.Response,
+    started: float,
+    timeout: float,
+    *,
+    label: str | None = None,
+    refusal: Refusal | None = None,
 ) -> tuple[str, Any, float | None]:
     """The text, usage block and time to first token of a streamed answer.
 
@@ -133,6 +179,7 @@ def read_stream(
     ``[DONE]`` -- so a stream cut short is a failure, never half an answer.
     The timeout bounds the whole answer, not only each read.
     """
+    label = label or f"endpoint {name!r}"
     pieces: list[str] = []
     usage: Any = None
     ttft_ms: float | None = None
@@ -140,8 +187,7 @@ def read_stream(
     for line in response.iter_lines():
         if time.perf_counter() - started > timeout:
             raise UpstreamError(
-                f"endpoint {name!r} did not finish its answer within {timeout:g}s",
-                endpoint=name,
+                f"{label} did not finish its answer within {timeout:g}s", endpoint=name
             )
         if not line.startswith("data:"):
             continue  # blank separators, comments, event names
@@ -155,11 +201,12 @@ def read_stream(
             chunk = None
         if not isinstance(chunk, dict):
             raise UpstreamError(
-                f"endpoint {name!r} sent a stream event that is not a JSON object",
-                endpoint=name,
+                f"{label} sent a stream event that is not a JSON object", endpoint=name
             )
         if chunk.get("error") is not None or chunk.get("object") == "error":
-            raise UpstreamError(f"endpoint {name!r} failed mid-stream", endpoint=name)
+            raise _refused(refusal, None, chunk, response.headers) or UpstreamError(
+                f"{label} failed mid-stream", endpoint=name
+            )
         if isinstance(chunk.get("usage"), dict):
             usage = chunk["usage"]
         for choice in chunk.get("choices") or []:
@@ -175,8 +222,7 @@ def read_stream(
                 finished = True
     if not finished:
         raise UpstreamError(
-            f"endpoint {name!r} ended its stream before the answer was complete",
-            endpoint=name,
+            f"{label} ended its stream before the answer was complete", endpoint=name
         )
     return "".join(pieces), usage, ttft_ms
 

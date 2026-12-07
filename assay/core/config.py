@@ -472,18 +472,50 @@ class InvokeConfig(BaseModel):
         return name, self.endpoints[name]
 
 
-class GatewayConfig(BaseModel):
-    """What carries prompt routes' calls (Phase 3, docs/gateway.md, Adapters).
+class LiteLLMConfig(BaseModel):
+    """The LiteLLM proxy the ``litellm`` adapter calls (docs/gateway.md, Under
+    LiteLLM). Both keys come from the environment, never from YAML:
+    ``ASSAY_GATEWAY__LITELLM__SERVICE_KEY`` and ``..._MASTER_KEY``.
 
-    ``direct`` calls the endpoint in ``invoke.endpoints`` itself, as in Phase
-    2, and Assay holds each call to the policy's budget and guardrails at its
-    own invoke boundary. The ``litellm`` adapter arrives later in Phase 3,
-    with settings of its own.
+    A call's timeout and whether it streams are still the hallmark's
+    endpoint's (``invoke.endpoints``): the gateway carries the call to that
+    endpoint, whose limits do not change on the way.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    adapter: Literal["direct"] = "direct"
+    base_url: str = Field(
+        default="http://127.0.0.1:4000", pattern=r"^https?://[^\s/]+(/[^\s]*)?$"
+    )
+    # Assay's service key: a virtual key whose models are the access group.
+    # It is the only key Assay calls with.
+    service_key: SecretStr | None = None
+    # The master key, for admin calls only: deployments, keys and tags.
+    master_key: SecretStr | None = None
+    # The access group every governed deployment is in.
+    access_group: str = Field(default="assay-governed", min_length=1, max_length=100)
+    # The longest an admin call (deployments, keys, tags) may take.
+    admin_timeout_seconds: float = Field(default=30.0, gt=0, le=600)
+    # The content-filter guardrail rendered from the policy, as the proxy's
+    # config names it; each call names it. None: no guardrail is installed.
+    guardrail_name: str | None = Field(
+        default=None, min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_.-]+$"
+    )
+
+
+class GatewayConfig(BaseModel):
+    """What carries prompt routes' calls (Phase 3, docs/gateway.md, Adapters).
+
+    ``direct`` calls the endpoint in ``invoke.endpoints`` itself, as in Phase
+    2. ``litellm`` calls the LiteLLM proxy, to one deployment per hallmark.
+    Under both, Assay holds each call to the policy's budget and guardrails
+    at its own invoke boundary first.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    adapter: Literal["direct", "litellm"] = "direct"
+    litellm: LiteLLMConfig = Field(default_factory=LiteLLMConfig)
 
 
 class ServerConfig(BaseModel):

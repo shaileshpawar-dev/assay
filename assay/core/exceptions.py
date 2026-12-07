@@ -416,6 +416,14 @@ class UpstreamError(LLMProviderError):
     http_status = 502
 
 
+class UpstreamUnavailableError(UpstreamError):
+    """The gateway that carries prompt routes' calls could not be reached
+    (Phase 3, docs/gateway.md, Failure). Assay does not fall back to calling
+    the upstream itself: that would skip the gateway's limits."""
+
+    code = "upstream_unavailable"
+
+
 class PromptNotFoundError(LLMError):
     code = "prompt_not_found"
     http_status = 404

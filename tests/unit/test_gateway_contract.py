@@ -16,10 +16,11 @@ import httpx
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from assay.core.config import GatewayConfig, InvokeEndpoint, Settings
-from assay.core.exceptions import UpstreamError
+from assay.core.config import GatewayConfig, InvokeEndpoint, LiteLLMConfig, Settings
+from assay.core.exceptions import ConfigurationError, UpstreamError
 from assay.gateway.contract import Call, Gateway, Reply, gateway_for
 from assay.gateway.direct import DirectGateway
+from assay.gateway.litellm import LiteLLMGateway
 from assay.gateway.wire import HALLMARK_HEADER, usage_of
 from assay.llmops.prompts.spec import GenerationParameters, RenderedPrompt
 from assay.schemas.llm import TokenUsage
@@ -58,11 +59,35 @@ def _call(**changes) -> Call:
     return Call(**fields)
 
 
-def test_direct_is_the_default_and_the_only_adapter_until_litellm_lands():
+def test_direct_is_the_default_and_only_the_adapters_assay_has_are_admitted():
     assert Settings().gateway.adapter == "direct"
     assert isinstance(gateway_for(Settings()), DirectGateway)
+    assert GatewayConfig(adapter="litellm").adapter == "litellm"
     with pytest.raises(ValidationError):
-        GatewayConfig(adapter="litellm")
+        GatewayConfig(adapter="portkey")
+
+
+def test_the_litellm_adapter_is_refused_without_a_service_key():
+    settings = Settings(gateway=GatewayConfig(adapter="litellm"))
+    with pytest.raises(ConfigurationError, match="SERVICE_KEY"):
+        gateway_for(settings)
+    keyed = Settings(
+        gateway=GatewayConfig(
+            adapter="litellm", litellm=LiteLLMConfig(service_key=SecretStr("k-" + "s" * 8))
+        )
+    )
+    gateway = gateway_for(keyed)
+    assert isinstance(gateway, LiteLLMGateway)
+    assert (gateway.name, gateway.provider) == ("litellm", "litellm")
+    gateway.close()
+
+
+def test_the_gateways_keys_are_never_read_from_yaml_shaped_reprs():
+    config = LiteLLMConfig(
+        service_key=SecretStr("k-" + "s" * 8), master_key=SecretStr("m-" + "m" * 8)
+    )
+    shown = repr(config) + str(config.model_dump())
+    assert "s" * 8 not in shown and "m" * 8 not in shown
 
 
 def test_the_direct_adapter_answers_the_contract():

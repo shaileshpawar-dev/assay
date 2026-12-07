@@ -20,7 +20,9 @@ A caller names a route, never a prompt version. Each call:
    held to the policy's cap -- streamed, where the endpoint streams, to time
    the first token -- and assembles the whole answer. The call goes through
    the gateway adapter ``gateway.adapter`` names (docs/gateway.md, Adapters),
-   which only carries it: everything above and below is decided here;
+   which only carries it: everything above and below is decided here. Under
+   ``litellm`` the gateway's own budgets and content filter are a second
+   line, and their refusals mean what Assay's own do;
 7. holds the answer to the guardrails too, then checks it against the
    version's output schema, and says whether it holds rather than hiding an
    answer that does not;
@@ -46,6 +48,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from assay.core.config import InvokeEndpoint, Settings, get_settings
 from assay.core.exceptions import (
     AssayError,
+    BudgetExceededError,
     ConfigurationError,
     GuardrailBlockedError,
     HallmarkError,
@@ -485,7 +488,9 @@ class InvokeService:
     ) -> Answered:
         """Screen the prompt, call, screen the answer, check it, and trace the
         call -- a blocked or failed one too, before raising
-        ``guardrail_blocked`` or ``upstream_failed``."""
+        ``guardrail_blocked`` or ``upstream_failed``. A budget refusal from
+        the gateway is not traced, as Assay's own is not: nothing was
+        answered, and the hallmark did not fail."""
         parameters = capped(target.spec.parameters, rules.max_tokens)
         sent, masked_input, blocked = screened_input(rendered, rules.guardrails)
         if blocked is not None:
@@ -511,8 +516,37 @@ class InvokeService:
                     rendered=sent,
                     parameters=parameters,
                     hallmark_id=target.record.id,
+                    route=target.record.scope.route,
+                    variant=variant,
+                    prompt_digest=target.record.artifact.digest,
                 )
             )
+        except GuardrailBlockedError as exc:
+            # The gateway's own content filter (under litellm): the call
+            # was refused there, and nothing it matched is stored here.
+            self._trace(
+                request_id,
+                target,
+                variant,
+                None,
+                parameters,
+                reply=None,
+                status="blocked",
+                error_code=exc.code,
+                guardrail=verdict((), str(exc.details.get("pattern") or "gateway")),
+                extra={**extra, "guardrail_side": "gateway"},
+            )
+            raise
+        except BudgetExceededError:
+            logger.warning(
+                "invoke.gateway_budget_refused",
+                extra={
+                    "route": target.record.scope.route,
+                    "hallmark_id": target.record.id,
+                    "request_id": request_id,
+                },
+            )
+            raise
         except UpstreamError as exc:
             self._trace(
                 request_id,
@@ -526,7 +560,8 @@ class InvokeService:
                 extra=extra,
             )
             raise
-        cost = self._cost(reply)
+        cost = reply.cost_usd if reply.cost_usd is not None else self._cost(reply)
+        extra = {**extra, **_carried(reply)}
         answer = screen(reply.text, rules.guardrails, "output")
         if answer.blocked is not None:
             # The call was made and is paid for; the answer that matched is
@@ -626,6 +661,10 @@ class InvokeService:
                 outcome.update(status="blocked", code=exc.code, detail=exc.message)
                 outcomes.append(outcome)
                 continue
+            except BudgetExceededError as exc:  # the gateway's own budget
+                outcome.update(status="refused", code=exc.code, detail=exc.message)
+                outcomes.append(outcome)
+                continue
             except UpstreamError as exc:
                 outcome.update(status="failed", code=exc.code, detail=exc.message)
                 outcomes.append(outcome)
@@ -716,6 +755,17 @@ class InvokeService:
             status=status,
         )
         return trace.id
+
+
+def _carried(reply: Reply) -> dict[str, Any]:
+    """What the gateway said about the call, for its trace: the deployment
+    that answered, its id for the call, and that the cost is its own."""
+    said = {
+        "gateway_deployment": reply.deployment,
+        "gateway_call_id": reply.call_id,
+        "cost_source": "gateway" if reply.cost_usd is not None else None,
+    }
+    return {key: value for key, value in said.items() if value is not None}
 
 
 def _valid_flag(valid: Any) -> bool | None:

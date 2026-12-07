@@ -7,7 +7,8 @@ hallmark and their gate items hold whichever adapter carries the calls:
 
 - ``direct`` (the default) calls the endpoint in ``invoke.endpoints`` itself,
   as in Phase 2;
-- ``litellm`` calls the LiteLLM proxy, to the hallmark's own model group.
+- ``litellm`` calls the LiteLLM proxy with Assay's service key, to the
+  hallmark's own model group (``assay/<route>/<hallmark id>``).
 
 Nothing a gateway holds is read back as a decision.
 """
@@ -16,6 +17,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
+
+from assay.core.exceptions import ConfigurationError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -38,6 +41,14 @@ class Call:
     # The hallmark the call is made under, sent along so the upstream's logs
     # -- and the stub upstream's injected faults -- can tell its calls apart.
     hallmark_id: str | None = None
+    # The route, the variant (primary, canary or shadow) and the prompt
+    # version's digest. The ``litellm`` adapter needs the route and the
+    # hallmark to name the hallmark's model group, and sends all of them as
+    # the call's metadata and tags, so the gateway's spend log can be cut by
+    # hallmark too.
+    route: str | None = None
+    variant: str | None = None
+    prompt_digest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -50,6 +61,12 @@ class Reply:
     latency_ms: float
     # Time to the first content chunk, when the answer was streamed.
     ttft_ms: float | None = None
+    # What the gateway says the call cost, when it says; else invoke prices
+    # the usage with Assay's own table.
+    cost_usd: float | None = None
+    # The gateway's deployment that answered, and its id for the call.
+    deployment: str | None = None
+    call_id: str | None = None
 
 
 class Gateway(Protocol):
@@ -77,7 +94,20 @@ def gateway_for(
     Assay has. ``transport`` replaces the network, for tests."""
     from assay.gateway.direct import DirectGateway
 
+    def litellm() -> Gateway:
+        from assay.gateway.litellm import LiteLLMGateway
+
+        config = settings.gateway.litellm
+        if config.service_key is None:
+            raise ConfigurationError(
+                "gateway.adapter is litellm, but Assay's service key is not set "
+                "(ASSAY_GATEWAY__LITELLM__SERVICE_KEY): calls go to the gateway "
+                "with that key only"
+            )
+        return LiteLLMGateway(config, transport=transport)
+
     adapters: dict[str, Callable[[], Gateway]] = {
         "direct": lambda: DirectGateway(transport=transport),
+        "litellm": litellm,
     }
     return adapters[settings.gateway.adapter]()

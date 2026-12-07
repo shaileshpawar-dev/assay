@@ -18,6 +18,7 @@ import pytest
 import yaml
 from pydantic import SecretStr
 
+from assay.core.config import GatewayConfig, LiteLLMConfig
 from assay.core.exceptions import (
     BudgetExceededError,
     GuardrailBlockedError,
@@ -26,8 +27,11 @@ from assay.core.exceptions import (
     NoValidHallmarkError,
     PromptRenderError,
     UpstreamError,
+    UpstreamUnavailableError,
 )
 from assay.gateway.contract import Call, Reply
+from assay.gateway.fake_litellm import FakeLiteLLM
+from assay.gateway.litellm import call_tags, model_group
 from assay.gateway.wire import HALLMARK_HEADER
 from assay.golden.sets import load_manifest
 from assay.llmops.prompts.spec import parse_prompt
@@ -879,6 +883,8 @@ def test_invoke_carries_every_call_through_its_gateway(released, db):
 
     [call] = gateway.calls
     assert call.hallmark_id == first.id
+    assert (call.route, call.variant) == (ROUTE, "primary")
+    assert call.prompt_digest == first.artifact.digest
     assert (call.endpoint_name, call.endpoint.model) == ("stub", "stub-model")
     assert (call.parameters.temperature, call.parameters.max_tokens) == (0, 200)
     assert "Safari 17" in call.rendered.prompt
@@ -888,3 +894,209 @@ def test_invoke_carries_every_call_through_its_gateway(released, db):
     assert (trace["input_tokens"], trace["output_tokens"]) == (11, 7)
     service.close()
     assert gateway.closed is True
+
+
+# --------------------------------------------------------------------------- #
+# Under the litellm adapter (docs/gateway.md, Under LiteLLM), with the FAKE
+# proxy in front of the upstream mock: evidence about invoke and the adapter,
+# not about LiteLLM.
+# --------------------------------------------------------------------------- #
+GATEWAY_URL = "http://litellm.test"
+GATEWAY_MASTER = "sk-" + "master-" + "m" * 12
+GATEWAY_SERVICE = "sk-" + "service-" + "s" * 12
+GATEWAY_PRICES = {"input_cost_per_token": 1e-6, "output_cost_per_token": 3e-6}
+
+
+@pytest.fixture
+def via_litellm(settings, monkeypatch, upstream):
+    """Prompt routes call through the FAKE proxy, whose own content filter
+    blocks one word Assay's policy does not."""
+    fake = FakeLiteLLM(
+        master_key=GATEWAY_MASTER,
+        upstream=httpx.MockTransport(upstream),
+        guardrails=[
+            {
+                "guardrail_name": "gateway-filter",
+                "litellm_params": {
+                    "guardrail": "litellm_content_filter",
+                    "mode": "pre_call",
+                    "blocked_words": [{"keyword": "zeus", "action": "BLOCK"}],
+                },
+            }
+        ],
+    )
+    fake.add_key(GATEWAY_SERVICE, alias="assay-service", models=["assay-governed"])
+    monkeypatch.setattr(
+        settings,
+        "gateway",
+        GatewayConfig(
+            adapter="litellm",
+            litellm=LiteLLMConfig(
+                base_url=GATEWAY_URL,
+                service_key=SecretStr(GATEWAY_SERVICE),
+                guardrail_name="gateway-filter",
+            ),
+        ),
+    )
+    yield fake
+    fake.close()
+
+
+def _gateway_admin(fake: FakeLiteLLM) -> httpx.Client:
+    return httpx.Client(
+        transport=fake.transport(),
+        base_url=GATEWAY_URL,
+        headers={"Authorization": f"Bearer {GATEWAY_MASTER}"},
+    )
+
+
+def _deployment(fake: FakeLiteLLM, hallmark) -> None:
+    """The hallmark's deployment, as the controller writes it."""
+    with _gateway_admin(fake) as admin:
+        admin.post(
+            "/model/new",
+            json={
+                "model_name": model_group(ROUTE, hallmark.id),
+                "litellm_params": {
+                    "model": "openai/stub-model",
+                    "api_base": "http://127.0.0.1:18089/v1",
+                    "extra_headers": {HALLMARK_HEADER: hallmark.id},
+                    **GATEWAY_PRICES,
+                },
+                "model_info": {"id": hallmark.id, "access_groups": ["assay-governed"]},
+            },
+        ).raise_for_status()
+
+
+def test_under_litellm_a_call_goes_through_the_gateway_at_the_gateways_cost(
+    released, upstream, via_litellm, db, settings, monkeypatch
+):
+    first, _ = released
+    _promote(first)
+    _deployment(via_litellm, first)
+    # Assay's own table prices the model far higher: the gateway's cost wins.
+    monkeypatch.setitem(settings.llm.pricing, "stub-model", PRICED)
+    service = InvokeService(transport=via_litellm.transport())
+
+    result = service.invoke(ROUTE, TICKET, key="k", request_id="r")
+
+    assert result.valid is True
+    [forwarded] = upstream.requests
+    assert forwarded.headers[HALLMARK_HEADER] == first.id  # the deployment's header
+    assert upstream.payload()["model"] == "stub-model"
+    [gateway_call] = via_litellm.calls
+    assert gateway_call["model"] == model_group(ROUTE, first.id)
+    assert gateway_call["tags"] == call_tags(ROUTE, first.id)
+    assert gateway_call["key_alias"] == "assay-service"
+    [trace] = _traces(db)
+    assert (trace["provider"], trace["model"], trace["status"]) == (
+        "litellm",
+        "stub-model",
+        "ok",
+    )
+    assert trace["estimated_cost_usd"] == pytest.approx(gateway_call["cost"])
+    assert result.cost_usd == pytest.approx(gateway_call["cost"])
+    assert trace["metadata"]["cost_source"] == "gateway"
+    assert trace["metadata"]["gateway_deployment"] == first.id
+    assert trace["metadata"]["gateway_call_id"]
+    service.close()
+
+
+def test_under_litellm_assays_own_checks_still_come_first(
+    released, upstream, via_litellm, repo, db
+):
+    first, _ = released
+    _promote(first)
+    _deployment(via_litellm, first)
+    _gateway(repo, guardrails={"patterns": [{"name": "aws_access_key", "action": "block"}]})
+    service = InvokeService(transport=via_litellm.transport())
+
+    with pytest.raises(GuardrailBlockedError) as caught:
+        service.invoke(ROUTE, {"ticket_text": f"key {AWS_KEY}"}, key="k", request_id="r")
+
+    assert caught.value.details["side"] == "input"  # Assay's own block
+    assert via_litellm.calls == [] and upstream.requests == []
+    service.close()
+
+
+def test_a_block_by_the_gateways_own_filter_is_traced_as_a_block(
+    released, upstream, via_litellm, db
+):
+    first, _ = released
+    _promote(first)
+    _deployment(via_litellm, first)
+    service = InvokeService(transport=via_litellm.transport())
+
+    with pytest.raises(GuardrailBlockedError) as caught:
+        service.invoke(ROUTE, {"ticket_text": "ask zeus about it"}, key="k", request_id="r")
+
+    error = caught.value
+    assert (error.details["pattern"], error.details["side"]) == ("blocked_words", "gateway")
+    assert error.details["enforced_by"] == "gateway"
+    assert upstream.requests == []
+    [trace] = _traces(db)
+    assert (trace["status"], trace["error_code"]) == ("blocked", "guardrail_blocked")
+    assert trace["guardrail"] == "blocked:blocked_words"
+    assert trace["metadata"]["guardrail_side"] == "gateway"
+    assert trace["rendered_prompt"] is None and trace["output_text"] is None
+    assert "zeus" not in json.dumps(trace) + json.dumps(error.to_dict())
+    service.close()
+
+
+def test_a_budget_refusal_by_the_gateway_is_raised_and_not_traced(
+    released, upstream, via_litellm, db
+):
+    first, _ = released
+    _promote(first)
+    _deployment(via_litellm, first)
+    with _gateway_admin(via_litellm) as admin:
+        admin.post(
+            "/tag/new", json={"name": f"assay-route:{ROUTE}", "max_budget": 0}
+        ).raise_for_status()
+    service = InvokeService(transport=via_litellm.transport())
+
+    with pytest.raises(BudgetExceededError) as caught:
+        service.invoke(ROUTE, TICKET, key="k", request_id="r")
+
+    assert caught.value.details["enforced_by"] == "gateway"
+    assert caught.value.headers == {"Retry-After": "60"}
+    assert upstream.requests == []
+    assert _traces(db) == []  # nothing was answered, and the hallmark did not fail
+    service.close()
+
+
+def test_a_hallmark_with_no_deployment_fails_and_says_why(released, upstream, via_litellm, db):
+    first, _ = released
+    _promote(first)  # no deployment written for it
+    service = InvokeService(transport=via_litellm.transport())
+
+    # The service key reaches the access group only, so a group with no
+    # deployment is refused as one it cannot reach; the error names both.
+    with pytest.raises(UpstreamError, match="no deployment for the hallmark") as caught:
+        service.invoke(ROUTE, TICKET, key="k", request_id="r")
+
+    assert (caught.value.code, caught.value.details["status"]) == ("upstream_failed", 403)
+    assert upstream.requests == []
+    [trace] = _traces(db)
+    assert (trace["status"], trace["error_code"]) == ("error", "upstream_failed")
+    service.close()
+
+
+def test_an_unreachable_gateway_fails_the_call_and_nothing_falls_back(
+    released, upstream, via_litellm, db
+):
+    first, _ = released
+    _promote(first)
+
+    def unreachable(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"cannot reach {GATEWAY_URL}", request=request)
+
+    service = InvokeService(transport=httpx.MockTransport(unreachable))
+    with pytest.raises(UpstreamUnavailableError) as caught:
+        service.invoke(ROUTE, TICKET, key="k", request_id="r")
+
+    assert (caught.value.code, caught.value.http_status) == ("upstream_unavailable", 502)
+    assert upstream.requests == []  # the endpoint is never called instead
+    [trace] = _traces(db)
+    assert (trace["status"], trace["error_code"]) == ("error", "upstream_unavailable")
+    service.close()
