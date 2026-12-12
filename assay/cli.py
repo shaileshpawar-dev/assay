@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 from typing import Any
 
 from assay.core.config import get_settings, reload_settings
@@ -540,6 +541,47 @@ def cmd_gateway_check(args: argparse.Namespace) -> int:
             print(f"  breach  key {b.alias or b.token[:12]} reaches {b.reaches}")
         print(f"{len(found)} scope breach(es); {len(budgets)} tag budget(s) synced")
     return 1 if found else 0
+
+
+def cmd_eval_paired(args: argparse.Namespace) -> int:
+    """Candidate against incumbent on the same items (docs: Phase 4)."""
+    from assay.golden.paired import paired_bootstrap
+    from assay.golden.scorers import SCORERS
+    from assay.golden.sets import read_jsonl
+
+    scorer = SCORERS[args.scorer]
+    runs = [
+        {str(r["id"]): r for r in read_jsonl(Path(path))}
+        for path in (args.candidate, args.incumbent)
+    ]
+    if runs[0].keys() != runs[1].keys():
+        print("candidate and incumbent must answer the same item ids", file=sys.stderr)
+        return 2
+    ids = sorted(runs[0])
+    scores = [[scorer(r[i]["output"], r[i].get("reference")) for i in ids] for r in runs]
+    result = paired_bootstrap(
+        scores[0],
+        scores[1],
+        rule=args.rule,
+        min_effect=args.min_effect,
+        margin=args.margin,
+        seed=args.seed,
+    )
+    _out(
+        {
+            **result.as_dict(),
+            "items": (
+                [
+                    dict(zip(("id", "candidate", "incumbent"), row, strict=True))
+                    for row in zip(ids, *scores, strict=True)
+                ]
+                if args.items
+                else None
+            ),
+        },
+        as_json=True,
+    )
+    return {"promote": 0, "refuse": 1, "underpowered": 3}[result.outcome]
 
 
 def cmd_deployments(args: argparse.Namespace) -> int:
@@ -1785,6 +1827,26 @@ def build_parser() -> argparse.ArgumentParser:
     rresolve.add_argument("route")
     rresolve.add_argument("key")
     rresolve.set_defaults(func=cmd_routes_resolve)
+
+    # eval
+    evaluation = sub.add_parser("eval", help="paired evaluation of a candidate (Phase 4)")
+    eval_sub = evaluation.add_subparsers(dest="subcommand", required=True)
+    paired = eval_sub.add_parser(
+        "paired", help="paired bootstrap of two JSONL runs ({id, output, reference})"
+    )
+    paired.add_argument("candidate")
+    paired.add_argument("incumbent")
+    paired.add_argument(
+        "--scorer", default="token_f1", choices=["exact_match", "token_f1", "json_valid"]
+    )
+    paired.add_argument(
+        "--rule", default="superiority", choices=["superiority", "non_inferiority"]
+    )
+    paired.add_argument("--min-effect", type=float, default=0.0)
+    paired.add_argument("--margin", type=float, default=0.01)
+    paired.add_argument("--seed", type=int, default=0)
+    paired.add_argument("--items", action="store_true", help="include per-item scores")
+    paired.set_defaults(func=cmd_eval_paired)
 
     # gateway
     gateway = sub.add_parser("gateway", help="the LiteLLM gateway prompt routes call through")
