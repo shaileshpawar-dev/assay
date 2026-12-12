@@ -92,14 +92,6 @@ def test_only_a_calibrated_unexpired_judge_may_gate(db):
         store.may_gate(POINTWISE, "de", min_kappa=0.6)
 
 
-def test_b05_swapping_the_judges_model_needs_a_new_calibration(db):
-    store = JudgeCalibrations(db)
-    store.record(calibrate(POINTWISE, *_labels(5, 0.3), locale="en"))
-    swapped = Judge(POINTWISE.name, "openai/gpt-4o-mini", POINTWISE.prompt)
-    with pytest.raises(JudgeNotCalibratedError, match="model or prompt changed"):
-        store.may_gate(swapped, "en", min_kappa=0.6)
-
-
 def test_anchor_drift_suspends_the_judge(db):
     store = JudgeCalibrations(db)
     store.record(calibrate(POINTWISE, *_labels(6, 0.3), locale="en"))

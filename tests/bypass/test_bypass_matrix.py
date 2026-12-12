@@ -638,3 +638,25 @@ def test_b18_a_key_granted_governed_models_outside_assay_is_reported(
     assert (breach.alias, breach.reaches) == ("side-door", "assay-governed")
     [event] = AuditLog(db).recent(action="gateway.scope_breach")
     assert event["outcome"] == "failure"
+
+
+# --------------------------------------------------------------------------- #
+# B05: the judge (Phase 5, docs/judges.md)
+# --------------------------------------------------------------------------- #
+def test_b05_swapping_the_judges_model_needs_a_new_calibration(db):
+    import numpy as np
+
+    from assay.core.exceptions import JudgeNotCalibratedError
+    from assay.golden.judges import Judge, JudgeCalibrations, calibrate
+
+    judge = Judge("relevance", "ollama/qwen2.5:7b", "Rate {output} for {input}.")
+    rng = np.random.default_rng(5)
+    human = rng.integers(0, 4, 300)
+    judged = np.clip(human + np.round(rng.normal(0, 0.3, 300)).astype(int), 0, 3)
+    store = JudgeCalibrations(db)
+    store.record(calibrate(judge, judged.tolist(), human.tolist(), locale="en"))
+    assert store.may_gate(judge, "en", min_kappa=0.6)
+
+    swapped = Judge(judge.name, "openai/gpt-4o-mini", judge.prompt)
+    with pytest.raises(JudgeNotCalibratedError, match="model or prompt changed"):
+        store.may_gate(swapped, "en", min_kappa=0.6)
