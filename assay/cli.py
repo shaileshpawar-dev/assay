@@ -494,6 +494,34 @@ def cmd_release_sweep(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_gateway_reconcile(args: argparse.Namespace) -> int:
+    """Make the gateway's deployments what the prompt routes need (docs/gateway.md)."""
+    from assay.gateway.deployments import get_gateway_deployments
+
+    service = get_gateway_deployments()
+    if not service.active:
+        print("gateway.adapter is direct: there is no gateway to reconcile", file=sys.stderr)
+        return 2
+    report = service.reconcile(route=args.route, dry_run=args.dry_run, actor="cli")
+    failed = [r for r in report.repairs if r.error]
+    if args.json:
+        _out(report.as_dict(), as_json=True)
+        return 1 if failed or report.problems else 0
+    if report.clean:
+        print("the gateway holds what the prompt routes need")
+    verb = "would make" if args.dry_run else "made"
+    if report.repairs:
+        print(f"{len(report.repairs) - len(failed)} repair(s) {verb}, {len(failed)} failed")
+    for repair in report.repairs:
+        state = "failed" if repair.error else ("planned" if args.dry_run else "done")
+        print(f"  {repair.action:<8} {repair.model_name}  {state}: {repair.why}")
+        if repair.error:
+            print(f"      {repair.error}")
+    for problem in report.problems:
+        print(f"  problem  {problem['route']} {problem['hallmark']}: {problem['problem']}")
+    return 1 if failed or report.problems else 0
+
+
 def cmd_deployments(args: argparse.Namespace) -> int:
     from assay.deployment.manager import get_deployment_manager
 
@@ -1737,6 +1765,20 @@ def build_parser() -> argparse.ArgumentParser:
     rresolve.add_argument("route")
     rresolve.add_argument("key")
     rresolve.set_defaults(func=cmd_routes_resolve)
+
+    # gateway
+    gateway = sub.add_parser("gateway", help="the LiteLLM gateway prompt routes call through")
+    gateway_sub = gateway.add_subparsers(dest="subcommand", required=True)
+    greconcile = gateway_sub.add_parser(
+        "reconcile",
+        help="make the gateway's deployments what the prompt routes need, auditing each repair",
+    )
+    greconcile.add_argument("--route", help="only this route's deployments")
+    greconcile.add_argument(
+        "--dry-run", action="store_true", help="report the repairs without making them"
+    )
+    greconcile.add_argument("--json", action="store_true")
+    greconcile.set_defaults(func=cmd_gateway_reconcile)
 
     # release
     release = sub.add_parser("release", help="release control")

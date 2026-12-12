@@ -423,6 +423,12 @@ class CanaryController:
                 f"a canary step lasts from 1 second to {MAX_STEP_SECONDS}, not {seconds}"
             )
         self.prompts.check(route_name, record, "canary")
+        # Under the litellm adapter the canary's deployment is written before
+        # its first share is (docs/gateway.md, Order): a canary whose
+        # deployment cannot be written does not start.
+        from assay.gateway.deployments import get_gateway_deployments
+
+        get_gateway_deployments().prepare(route_name, {record.id: shares[0]}, actor=actor)
         now = self.clock()
         with self.db.transaction() as tx:
             route = self._serving(route_name, record)

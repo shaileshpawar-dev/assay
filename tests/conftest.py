@@ -79,6 +79,7 @@ def clean_singletons(db):
     import assay.deployment.local_provider as local_provider
     import assay.deployment.manager as manager_module
     import assay.deployment.model_cache as model_cache
+    import assay.gateway.deployments as gateway_deployments
     import assay.llmops.client as llm_client
     import assay.llmops.cost as llm_cost
     import assay.llmops.prompts.registry as prompt_registry
@@ -119,6 +120,7 @@ def clean_singletons(db):
         (release_routes, "_STORE"),
         (release_guard, "_GUARD"),
         (release_invoke, "_SERVICE"),
+        (gateway_deployments, "_SERVICE"),
     ]
     for module, attribute in modules:
         setattr(module, attribute, None)

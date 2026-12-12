@@ -280,6 +280,7 @@ class JobRunner:
             self.execute(job)
 
     def _beat(self) -> None:
+        from assay.gateway.deployments import sweep_gateway
         from assay.jobs.automation import claim_tick, run_tick
         from assay.release.controller import advance_running
         from assay.release.staleness import claim_sweep, run_sweep
@@ -296,11 +297,20 @@ class JobRunner:
                     run_tick(self.settings)
             except Exception as exc:
                 logger.error("automation.tick_failed", extra={"error": str(exc)})
+            swept = False
             try:
-                if claim_sweep(self.settings):
+                swept = claim_sweep(self.settings)
+                if swept:
                     run_sweep(self.settings)
             except Exception as exc:
                 logger.error("release.sweep_failed", extra={"error": str(exc)})
+            # Under the litellm adapter the sweep also reconciles the
+            # gateway's deployments (docs/gateway.md, Reconciling).
+            if swept:
+                try:
+                    sweep_gateway()
+                except Exception as exc:
+                    logger.error("gateway.sweep_failed", extra={"error": str(exc)})
             # Prompt canaries advance here, not as jobs: a run mostly waits for
             # its step's calls, and would hold this process's one job worker.
             # Every process advances them; each advance is one transaction.

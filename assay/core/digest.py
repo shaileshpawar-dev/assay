@@ -42,6 +42,7 @@ DOMAINS = frozenset(
         "endpoint_config",
         "judge",
         "audit",
+        "gateway_deployment",
     }
 )
 

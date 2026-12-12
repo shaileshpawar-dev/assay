@@ -450,6 +450,12 @@ class InvokeEndpoint(BaseModel):
     # calls then record no time to first token. Not part of what a hallmark
     # binds: it changes how an answer arrives, not which model gives it.
     stream: bool = True
+    # Under the litellm adapter: the environment variable that holds this
+    # endpoint's key on the gateway's side. A deployment names the variable
+    # (os.environ/<name>); the key itself is never written into the gateway.
+    gateway_key_env: str | None = Field(
+        default=None, pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+    )
 
 
 class InvokeConfig(BaseModel):

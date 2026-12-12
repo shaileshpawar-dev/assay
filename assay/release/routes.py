@@ -18,6 +18,7 @@ import builtins
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
+from functools import partial
 from sqlite3 import Connection, Row
 from typing import Any, Literal
 
@@ -281,6 +282,13 @@ class RouteStore:
         unknown = set(changes) - _FIELDS
         if unknown:
             raise ValueError(f"unknown route field(s): {sorted(unknown)}")
+        if kind == "prompt" and conn is None:
+            # Under the litellm adapter, the deployments this write sends
+            # calls to exist before it does (docs/gateway.md, Order). A caller
+            # inside a transaction of its own prepares them before opening it.
+            from assay.gateway.deployments import prepare_route_write
+
+            prepare_route_write(name, changes, action=action, actor=actor)
         with self._transaction(conn) as tx:
             before = self._find(tx, name)
             if before is not None and before.kind != kind:
@@ -377,6 +385,9 @@ class RouteStore:
                 hallmark_id=hallmark_id,
             )
             on_commit(release_changed)
+            if kind == "prompt":
+                # Deployments the write took traffic from go once it commits.
+                on_commit(partial(_gateway_after_write, name, actor))
         return after
 
     @staticmethod
@@ -468,6 +479,12 @@ class RouteStore:
                 current=None,
                 previous=before.current or before.previous,
             )
+
+
+def _gateway_after_write(route: str, actor: str) -> None:
+    from assay.gateway.deployments import after_route_write
+
+    after_route_write(route, actor)
 
 
 _STORE: RouteStore | None = None

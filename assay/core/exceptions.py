@@ -424,6 +424,15 @@ class UpstreamUnavailableError(UpstreamError):
     code = "upstream_unavailable"
 
 
+class GatewayAdminError(AssayError):
+    """An admin call to the gateway -- a deployment, a key, a tag budget --
+    failed (Phase 3, docs/gateway.md, Under LiteLLM). It never carries the
+    gateway's own message, which can name a key."""
+
+    code = "gateway_admin_failed"
+    http_status = 502
+
+
 class PromptNotFoundError(LLMError):
     code = "prompt_not_found"
     http_status = 404

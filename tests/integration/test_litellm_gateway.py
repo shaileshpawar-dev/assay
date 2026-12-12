@@ -3,9 +3,10 @@ docs/gateway.md, Under LiteLLM).
 
 The gateway is the FAKE proxy (assay/gateway/fake_litellm.py) served on a
 free local port, in front of the stub server on another: a prompt version is
-released and invoked through the gateway, its answer streamed through it,
-and the stub's faults still reach the hallmark they name. This is evidence
-about Assay's adapter over real sockets, never about LiteLLM itself.
+released -- the promotion writing its deployment into the gateway -- and
+invoked through the gateway, its answer streamed through it, and the stub's
+faults still reach the hallmark they name. This is evidence about Assay's
+adapter over real sockets, never about LiteLLM itself.
 """
 
 from __future__ import annotations
@@ -38,7 +39,11 @@ def _litellm(settings, monkeypatch, base_url: str) -> None:
         "gateway",
         GatewayConfig(
             adapter="litellm",
-            litellm=LiteLLMConfig(base_url=base_url, service_key=SecretStr(SERVICE)),
+            litellm=LiteLLMConfig(
+                base_url=base_url,
+                service_key=SecretStr(SERVICE),
+                master_key=SecretStr(MASTER),
+            ),
         ),
     )
 
@@ -77,7 +82,7 @@ def client(api_client, stub):
     return api_client
 
 
-def _release(client) -> str:
+def _release(client, *, promoted_status: int = 200) -> str:
     registered = client.post(
         "/api/v1/artifacts/prompt", json={"name": "support-summary", "content": PROMPT}
     )
@@ -96,31 +101,16 @@ def _release(client) -> str:
     promoted = client.post(
         f"/api/v1/routes/{ROUTE}/promote", json={"hallmark_id": granted.json()["id"]}
     )
-    assert promoted.status_code == 200, promoted.text
+    assert promoted.status_code == promoted_status, promoted.text
     return granted.json()["id"]
 
 
-def _deploy(server, stub, hallmark_id: str) -> None:
-    """The hallmark's deployment, written over the admin API as the
-    controller writes it."""
-    from assay.gateway.litellm import model_group
-    from assay.gateway.wire import HALLMARK_HEADER
-
+def _held(server) -> list[dict]:
+    """The deployments the gateway holds, over its admin API."""
     with httpx.Client(
         base_url=server.base_url, headers={"Authorization": f"Bearer {MASTER}"}
     ) as admin:
-        admin.post(
-            "/model/new",
-            json={
-                "model_name": model_group(ROUTE, hallmark_id),
-                "litellm_params": {
-                    "model": "openai/stub-model",
-                    "api_base": stub.base_url,
-                    "extra_headers": {HALLMARK_HEADER: hallmark_id},
-                },
-                "model_info": {"id": hallmark_id, "access_groups": ["assay-governed"]},
-            },
-        ).raise_for_status()
+        return admin.get("/model/info").json()["data"]
 
 
 def _invoke(client):
@@ -128,9 +118,14 @@ def _invoke(client):
 
 
 def test_a_prompt_route_answers_through_the_gateway_streamed(client, stub, gateway):
+    from assay.gateway.litellm import model_group
+
     fake, server = gateway
     hallmark = _release(client)
-    _deploy(server, stub, hallmark)
+    # The promotion wrote the hallmark's deployment before the route named it.
+    [deployment] = _held(server)
+    assert deployment["model_name"] == model_group(ROUTE, hallmark)
+    assert deployment["litellm_params"]["api_base"] == stub.base_url
 
     answered = _invoke(client)
 
@@ -152,9 +147,7 @@ def test_a_prompt_route_answers_through_the_gateway_streamed(client, stub, gatew
 
 
 def test_the_stubs_faults_reach_the_hallmark_through_the_gateway(client, stub, gateway):
-    _, server = gateway
     hallmark = _release(client)
-    _deploy(server, stub, hallmark)
     stub.inject(hallmark=hallmark, error_rate=1.0, status=503)
 
     failed = _invoke(client)
@@ -164,12 +157,17 @@ def test_the_stubs_faults_reach_the_hallmark_through_the_gateway(client, stub, g
     assert "LiteLLM gateway answered HTTP 503" in failed.json()["error"]["message"]
 
 
-def test_an_unreachable_gateway_is_upstream_unavailable(client, stub, settings, monkeypatch):
+def _nowhere() -> str:
     with socket.socket() as probe:  # a port nothing listens on
         probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    _litellm(settings, monkeypatch, f"http://127.0.0.1:{port}")
-    _release(client)
+        return f"http://127.0.0.1:{probe.getsockname()[1]}"
+
+
+def test_an_unreachable_gateway_is_upstream_unavailable(client, stub, settings, monkeypatch):
+    _release(client)  # under the direct adapter; then the gateway goes away
+    nowhere = _nowhere()
+    _litellm(settings, monkeypatch, nowhere)
+    port = nowhere.rsplit(":", 1)[1]
 
     failed = _invoke(client)
 
@@ -177,3 +175,15 @@ def test_an_unreachable_gateway_is_upstream_unavailable(client, stub, settings, 
     assert failed.json()["error"]["code"] == "upstream_unavailable"
     assert str(port) not in failed.json()["error"]["message"]
     assert stub.calls == []  # nothing falls back to the endpoint itself
+
+
+def test_an_unreachable_gateway_refuses_a_promotion_and_leaves_the_route(
+    client, stub, settings, monkeypatch
+):
+    _litellm(settings, monkeypatch, _nowhere())
+
+    _release(client, promoted_status=502)
+
+    # The deployment could not be written, so the route was not moved.
+    assert client.get(f"/api/v1/routes/{ROUTE}").status_code == 404
+    assert stub.calls == []

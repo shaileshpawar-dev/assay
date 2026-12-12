@@ -684,6 +684,7 @@ class DecisionService:
         if dry_run:
             return Redecision("reissued", f"it clears {under}")
         reason = f"re-issued under {under} as {draft.id}"
+        self._prepare_successor(record, draft, actor)
         with self.store.db.transaction() as tx:
             successor = self.store.issue(
                 draft,
@@ -702,6 +703,24 @@ class DecisionService:
             )
             self.routes.supersede(record.id, successor.id, actor=actor, reason=reason, conn=tx)
         return Redecision("reissued", reason, successor.id)
+
+    def _prepare_successor(self, record: Hallmark, draft: HallmarkDraft, actor: str) -> None:
+        """Under the litellm adapter, the successor's deployment on each prompt
+        route the hallmark serves is written before the successor takes its
+        place there (docs/gateway.md, Order)."""
+        from assay.gateway.deployments import get_gateway_deployments
+
+        service = get_gateway_deployments()
+        if not service.active:
+            return
+        for route in self.routes.naming(record.id):
+            if route.kind != "prompt":
+                continue
+            weight = route.traffic.get(record.id, 0.0)
+            if weight > 0 or record.id in route.shadow:
+                service.prepare(
+                    route.name, {draft.id: weight}, actor=actor, records={draft.id: draft}
+                )
 
     def _recheck_model(self, record: Hallmark, active: ActivePolicy) -> list[Check]:
         from assay.registry.context import endpoint_for
