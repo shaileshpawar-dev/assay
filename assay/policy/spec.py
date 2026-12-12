@@ -133,6 +133,11 @@ class SloRules(BaseModel):
     max_p95_latency_ms: float | None = Field(default=None, gt=0)
     # A step with fewer calls than this proves nothing either way.
     min_calls_per_step: int = Field(default=20, ge=1, le=100_000)
+    # Phase 6: once both sides have this many scored calls (trace metadata
+    # ``online_score``) in the step, a canary whose online quality is shown
+    # worse than the baseline's is withdrawn. None: not checked.
+    online_min_scored: int | None = Field(default=None, ge=10, le=100_000)
+    online_tolerance: float = Field(default=0.0, ge=0, le=1)
 
 
 class BudgetRules(BaseModel):

@@ -581,3 +581,47 @@ def test_the_heartbeat_advances_every_running_run(released, db):
     [advanced] = advance_running()
 
     assert advanced.id == run.id and advanced.status == WITHDRAWN
+
+
+def _score(db, hallmark, value):
+    """Give every live call of ``hallmark`` the online score ``value``."""
+    db.execute(
+        "UPDATE llm_traces SET metadata = ? WHERE hallmark_id = ?",
+        (json.dumps({"online_score": value}), hallmark.id),
+    )
+
+
+@pytest.mark.parametrize(("canary", "status"), [(0.5, WITHDRAWN), (0.9, None)])
+def test_online_quality_shown_worse_than_the_baseline_withdraws_the_canary(
+    released, controller, clock, db, repo, canary, status
+):
+    first, second = released
+    _policy(repo, online_min_scored=20)
+    run = controller.start(ROUTE, second.id, steps=[10, 50], step_seconds=300, actor="pat")
+
+    _calls(db, second, 20, 5)
+    _calls(db, first, 20, 6)
+    _score(db, first, 0.9)
+    _score(db, second, canary)
+    run = controller.advance(run.id, now=clock.to(10))
+
+    if status is None:
+        assert run.status != WITHDRAWN
+        return
+    assert run.status == WITHDRAWN
+    assert "online quality delta -0.4000 vs the baseline" in run.outcome
+    assert [b["slo"] for b in run.results[-1].breaches] == ["online_quality"]
+    assert _route().traffic == {first.id: 100.0}
+
+
+def test_too_few_scored_calls_never_withdraw_on_online_quality(
+    released, controller, clock, db, repo
+):
+    first, second = released
+    _policy(repo, online_min_scored=50)
+    run = controller.start(ROUTE, second.id, steps=[10, 50], step_seconds=300, actor="pat")
+    _calls(db, second, 20, 5)
+    _calls(db, first, 20, 6)
+    _score(db, first, 0.9)
+    _score(db, second, 0.1)
+    assert controller.advance(run.id, now=clock.to(10)).status != WITHDRAWN

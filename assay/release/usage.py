@@ -10,6 +10,7 @@ answered nobody.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from dataclasses import asdict, dataclass
@@ -268,3 +269,26 @@ def usage_on_route(
         }
         for hallmark_id in [*named, *(h for h in served if h not in named)]
     ]
+
+
+ONLINE_SCORES_SQL = (
+    "SELECT metadata FROM llm_traces WHERE hallmark_id = ? AND created_at >= ? "
+    "AND created_at < ? AND (variant IS NULL OR variant <> 'shadow') AND status = 'ok'"
+)
+
+
+def online_scores(
+    hallmark_id: str, since: str, until: str, *, db: Database | None = None
+) -> list[float]:
+    """The online quality scores (trace metadata ``online_score``, set by the
+    sampled online evaluator, Phase 6) of ``hallmark_id``'s live calls in a window."""
+    db = db or get_database()
+    scores: list[float] = []
+    for row in db.query(ONLINE_SCORES_SQL, (hallmark_id, since, until)):
+        try:
+            value = json.loads(row["metadata"] or "{}").get("online_score")
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            scores.append(float(value))
+    return scores

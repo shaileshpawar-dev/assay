@@ -16,5 +16,14 @@
 
 Tested: a planted regression is rolled back at the 50% step, a locale shift
 raises input drift, a stable replay raises nothing. The replay queries are
-synthetic; ESCI-based replay and wiring into the canary controller's step
-judgement are not done yet.
+synthetic; ESCI-based replay is not done yet.
+
+## In the canary controller
+
+Set `gateway.slo.online_min_scored` (and optionally `online_tolerance`) in the
+policy. At each step the controller reads the `online_score` the sampled online
+evaluator wrote into each live trace's metadata, for the canary and the baseline
+over the step's window. Once both sides have that many scored calls, a canary
+whose 95% upper bound on the delta is below `-online_tolerance` is withdrawn at
+once, with the breach `online_quality` in the route history and the audit log.
+Fewer scored calls never withdraw it. Unset, nothing is checked.

@@ -59,13 +59,14 @@ from assay.core.exceptions import (
 )
 from assay.core.logging import get_logger
 from assay.core.utils import parse_iso, utcnow
+from assay.llmops.online_eval import online_delta
 from assay.policy.spec import SloRules
 from assay.registry.artifacts import ArtifactRepository
 from assay.release.dependencies import policy_for_scope
 from assay.release.hallmarks import Hallmark, HallmarkStore, get_hallmark_store
 from assay.release.promotion import PromptRoutes
 from assay.release.routes import Route, RouteStore, get_route_store
-from assay.release.usage import Usage, usage_for
+from assay.release.usage import Usage, online_scores, usage_for
 
 logger = get_logger(__name__)
 
@@ -158,6 +159,7 @@ _LABELS = {
     "max_invalid_output_rate": "invalid-output rate",
     "max_cost_per_1k_usd": "cost per 1,000 calls",
     "max_p95_latency_ms": "p95 latency",
+    "online_quality": "online quality delta",
 }
 
 
@@ -175,6 +177,11 @@ class Breach:
             return f"{label} ${self.observed:.4f}, over the ${self.limit:g} allowed"
         if self.slo == "max_p95_latency_ms":
             return f"{label} {self.observed:.0f} ms, over the {self.limit:g} ms allowed"
+        if self.slo == "online_quality":
+            return (
+                f"{label} {self.observed:+.4f} vs the baseline, its 95% upper bound "
+                f"below -{self.limit:g}"
+            )
         return f"{label} {self.observed:.1%}, over the {self.limit:.1%} allowed"
 
     def as_dict(self) -> dict[str, Any]:
@@ -594,6 +601,8 @@ class CanaryController:
         step = _figures(run.results[-1], usage)
         enough = usage.calls >= slo.min_calls_per_step
         breaches = judge(usage, slo) if enough else []
+        if not breaches and slo.online_min_scored is not None:
+            breaches = self._online(run, slo, now)
         if breaches:
             return self._withdraw(
                 tx, run, now, step, "; ".join(b.text() for b in breaches), breaches
@@ -611,6 +620,20 @@ class CanaryController:
         if not enough and elapsed >= timedelta(seconds=2 * run.step_seconds):
             return self._inconclusive(tx, run, now, step, slo.min_calls_per_step)
         return self._save(tx, run, now, results=(*run.results[:-1], step))
+
+    def _online(self, run: CanaryRun, slo: SloRules, now: datetime) -> list[Breach]:
+        """Phase 6: the canary's scored calls against the baseline's in this step."""
+        assert run.step_started_at is not None and slo.online_min_scored is not None
+        window = (run.step_started_at, _iso(now + _NOW_INCLUDED))
+        delta = online_delta(
+            online_scores(run.hallmark_id, *window, db=self.db),
+            online_scores(run.baseline_id, *window, db=self.db),
+            min_sample=slo.online_min_scored,
+            tolerance=slo.online_tolerance,
+        )
+        if delta.decision != "rollback":
+            return []
+        return [Breach("online_quality", delta.delta, slo.online_tolerance)]
 
     def _problem(self, route_name: str, record: Hallmark) -> str | None:
         """Why the canary may no longer take more of the route, if it may not."""
