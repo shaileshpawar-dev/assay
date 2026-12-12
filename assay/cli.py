@@ -522,6 +522,26 @@ def cmd_gateway_reconcile(args: argparse.Namespace) -> int:
     return 1 if failed or report.problems else 0
 
 
+def cmd_gateway_check(args: argparse.Namespace) -> int:
+    """Keys outside Assay that reach governed models, and the tag budgets synced."""
+    from assay.gateway.deployments import get_gateway_deployments
+    from assay.gateway.governance import check_scope, sync_budgets
+
+    service = get_gateway_deployments()
+    if not service.active:
+        print("gateway.adapter is direct: there is no gateway to check", file=sys.stderr)
+        return 2
+    found = check_scope(service.admin, service.settings, actor="cli")
+    budgets = sync_budgets(service.admin, service.settings)
+    if args.json:
+        _out({"breaches": [b.as_dict() for b in found], "budgets_synced": budgets}, True)
+    else:
+        for b in found:
+            print(f"  breach  key {b.alias or b.token[:12]} reaches {b.reaches}")
+        print(f"{len(found)} scope breach(es); {len(budgets)} tag budget(s) synced")
+    return 1 if found else 0
+
+
 def cmd_deployments(args: argparse.Namespace) -> int:
     from assay.deployment.manager import get_deployment_manager
 
@@ -1779,6 +1799,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     greconcile.add_argument("--json", action="store_true")
     greconcile.set_defaults(func=cmd_gateway_reconcile)
+    gcheck = gateway_sub.add_parser(
+        "check", help="report keys that reach governed models; sync route tag budgets"
+    )
+    gcheck.add_argument("--json", action="store_true")
+    gcheck.set_defaults(func=cmd_gateway_check)
 
     # release
     release = sub.add_parser("release", help="release control")

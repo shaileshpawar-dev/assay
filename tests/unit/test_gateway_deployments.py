@@ -328,3 +328,34 @@ def test_the_cli_reconciles_and_reports(gateway, repo, capsys):
     assert tampered(gateway.held()[first.id])
     assert main(["gateway", "reconcile"]) == 0
     assert not tampered(gateway.held()[first.id])
+
+
+def test_keys_outside_assay_that_reach_governed_models_are_breaches(gateway, repo, db):
+    from assay.cli import main
+
+    gateway.fake.add_key("sk-" + "team-" + "t" * 12, alias="team-ok", models=["team-a/chat"])
+    gateway.fake.add_key("sk-" + "open-" + "o" * 12, alias="open", models=[])
+    gateway.fake.add_key("sk-" + "grab-" + "g" * 12, alias="grab", models=["assay-governed"])
+
+    assert main(["gateway", "check"]) == 1
+    events = AuditLog(db).recent(action="gateway.scope_breach")
+    assert sorted(e["detail"]["alias"] for e in events) == ["grab", "open"]
+
+
+def test_route_budgets_become_tag_budgets_and_follow_the_policy(gateway, repo):
+    from assay.gateway.governance import sync_budgets
+    from assay.policy.active import GATE_POLICY, active_policy
+
+    _promote(_hallmark(repo))
+    rules = active_policy(repository=repo).policy.decision_content()
+    for budget in ({"max_usd": 5, "period": "week"}, {}):
+        register_artifact(
+            repo, "policy", GATE_POLICY, {**rules, "gateway": {"budget": budget}}, author="c"
+        )
+        sync_budgets(get_gateway_deployments().admin)
+        tags = {t.name: t for t in gateway.fake.tags.values()}
+        if budget:
+            tag = tags[f"assay-route:{ROUTE}"]
+            assert (tag.max_budget, tag.budget_duration) == (5, "7d")
+        else:
+            assert tags == {}

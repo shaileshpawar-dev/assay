@@ -527,3 +527,26 @@ Each step is a local commit with its tests.
 - LLM judges (Phase 5).
 - Streaming answers to the caller.
 - Managing teams, users and their budgets beyond the keys Assay issues.
+
+## What the controller writes, and what it checks
+
+Under the `litellm` adapter Assay needs the gateway's admin key
+(`ASSAY_GATEWAY__LITELLM__MASTER_KEY`) and writes the gateway itself:
+
+- **Deployments.** One per hallmark a prompt route sends calls to, written
+  before the route names it (a promotion or canary whose deployment cannot be
+  written is refused; a rollback always goes ahead). An endpoint's key is named
+  by `invoke.endpoints.<name>.gateway_key_env` (`os.environ/<VAR>`), never
+  written. `assay gateway reconcile [--route R] [--dry-run]` and the release
+  sweep restore edited deployments, remove ones Assay did not write from the
+  groups it governs, and audit each repair (`gateway.reconcile`).
+- **Key scope.** `assay gateway check` (and the sweep) reports every key other
+  than Assay's whose models reach the access group, an `assay/...` group, or
+  every model, as `gateway.scope_breach`. Assay reports; it does not delete
+  another team's key.
+- **Tag budgets.** The policy's route budget is written as the gateway's budget
+  for `assay-route:<route>` (a month is 30 days there), a second line behind
+  Assay's own check.
+
+`IGNORED_PARAMS` (keys LiteLLM adds when a deployment is read back) stays empty
+until the live test fills it.

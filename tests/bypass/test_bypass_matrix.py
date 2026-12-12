@@ -572,3 +572,69 @@ def test_b21_a_secret_in_a_call_is_blocked_before_it_is_sent_and_never_stored(pr
         [dict(row) for row in prompt_route.repo.db.query("SELECT * FROM llm_traces")]
     )
     assert AWS_KEY not in stored and CARD not in stored
+
+
+# --------------------------------------------------------------------------- #
+# B17 and B18: the gateway behind Assay's back (Phase 3, docs/gateway.md)
+# --------------------------------------------------------------------------- #
+def _fake_gateway(settings, monkeypatch):
+    from pydantic import SecretStr
+
+    from assay.core.config import GatewayConfig, LiteLLMConfig
+    from assay.gateway.deployments import GatewayDeployments, set_gateway_deployments
+    from assay.gateway.fake_litellm import FakeLiteLLM
+
+    master, service = "sk-" + "master-" + "m" * 12, "sk-" + "service-" + "s" * 12
+    fake = FakeLiteLLM(master_key=master)
+    fake.add_key(service, alias="assay-service", models=["assay-governed"])
+    monkeypatch.setattr(
+        settings,
+        "gateway",
+        GatewayConfig(
+            adapter="litellm",
+            litellm=LiteLLMConfig(
+                base_url="http://litellm.test",
+                service_key=SecretStr(service),
+                master_key=SecretStr(master),
+            ),
+        ),
+    )
+    deployments = GatewayDeployments(settings, transport=fake.transport())
+    set_gateway_deployments(deployments)
+    return fake, deployments
+
+
+def test_b17_a_gateway_deployment_edited_behind_assays_back_is_restored_and_audited(
+    prompt_route, settings, monkeypatch, db
+):
+    from assay.core.audit import AuditLog
+    from assay.gateway.deployments import tampered
+
+    fake, deployments = _fake_gateway(settings, monkeypatch)
+    deployments.reconcile(actor="test")  # the serving hallmark's deployment
+    hallmark = prompt_route.hallmark.id
+    fake.deployments[hallmark].litellm_params["mock_response"] = "anything"
+
+    [repair] = deployments.reconcile(actor="test").repairs
+
+    assert (repair.action, repair.done) == ("restore", True)
+    assert "mock_response" not in fake.deployments[hallmark].litellm_params
+    assert not tampered(fake.deployments[hallmark].view())
+    event = AuditLog(db).recent(action="gateway.reconcile")[0]
+    assert event["detail"]["tampered"] is True
+
+
+def test_b18_a_key_granted_governed_models_outside_assay_is_reported(
+    prompt_route, settings, monkeypatch, db
+):
+    from assay.core.audit import AuditLog
+    from assay.gateway.governance import check_scope
+
+    fake, deployments = _fake_gateway(settings, monkeypatch)
+    fake.add_key("sk-" + "side-" + "x" * 12, alias="side-door", models=["assay-governed"])
+
+    [breach] = check_scope(deployments.admin, settings)
+
+    assert (breach.alias, breach.reaches) == ("side-door", "assay-governed")
+    [event] = AuditLog(db).recent(action="gateway.scope_breach")
+    assert event["outcome"] == "failure"

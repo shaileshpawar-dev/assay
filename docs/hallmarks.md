@@ -590,8 +590,8 @@ a finished phase is left open. CI runs them as their own lane.
 | B14 | Registry fallback when nothing is deployed | Production-only fallback, under a hallmark | 2 | `test_b14_the_registry_fallback_serves_only_under_a_production_hallmark` |
 | B15 | Swap the model file behind a hallmark | The file's hash is checked before it is loaded | 2 | `test_b15_a_model_file_swapped_behind_its_hallmark_is_never_loaded` |
 | B16 | Edit a hallmark's record to cover another artifact | Verification compares the record with the signed body | 2 | `test_b16_a_hallmark_record_edited_to_cover_another_artifact_fails` |
-| B17 | Add or edit a gateway deployment behind Assay's back | Reconcile restores it, and audits the repair | 3 | open |
-| B18 | Grant a key access to governed model groups outside Assay | The scoping check reports it (`gateway.scope_breach`) | 3 | open |
+| B17 | Add or edit a gateway deployment behind Assay's back | Reconcile restores it, and audits the repair | 3 | `test_b17_a_gateway_deployment_edited_behind_assays_back_is_restored_and_audited` |
+| B18 | Grant a key access to governed model groups outside Assay | The scoping check reports it (`gateway.scope_breach`) | 3 | `test_b18_a_key_granted_governed_models_outside_assay_is_reported` |
 | B19 | Spend past a route's budget | Refused with `budget_exceeded` until the period resets | 3 | `test_b19_a_route_past_its_budget_is_refused_until_the_period_resets` |
 | B20 | Let a canary that breaks its SLOs reach 100% | Withdrawn by the release controller at the step that broke them | 3 | `test_b20_a_canary_that_breaks_its_slos_is_withdrawn_at_the_step_that_broke_them` |
 | B21 | Send a secret or a card number upstream in a call | Blocked or masked by the policy's guardrails, and never stored | 3 | `test_b21_a_secret_in_a_call_is_blocked_before_it_is_sent_and_never_stored` |

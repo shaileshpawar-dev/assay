@@ -622,6 +622,12 @@ def sweep_gateway() -> ReconcileReport | None:
     report = service.reconcile(actor="system")
     if not report.clean:
         logger.warning("gateway.sweep", extra=report.as_dict())
+    from assay.gateway.governance import check_scope, sync_budgets
+
+    found = check_scope(service.admin, service.settings)
+    if found:
+        logger.error("gateway.scope_breach", extra={"keys": [b.as_dict() for b in found]})
+    sync_budgets(service.admin, service.settings)
     return report
 
 

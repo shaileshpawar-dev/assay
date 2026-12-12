@@ -119,6 +119,30 @@ class LiteLLMAdmin:
     def update_deployment(self, model_id: str, body: dict[str, Any]) -> dict[str, Any]:
         return dict(self.request("PATCH", f"/model/{model_id}/update", json=body) or {})
 
+    # -- keys and tags ----------------------------------------------------- #
+    def keys(self) -> list[dict[str, Any]]:
+        """Every key, as ``GET /key/list?return_full_object=true`` gives them
+        (hashed tokens, never the keys themselves)."""
+        body = self.request("GET", "/key/list", params={"return_full_object": "true"})
+        keys = body.get("keys") if isinstance(body, dict) else None
+        if not isinstance(keys, list):
+            raise GatewayAdminError(f"{LABEL} answered GET /key/list without a keys list")
+        return [k for k in keys if isinstance(k, dict)]
+
+    def tags(self) -> dict[str, dict[str, Any]]:
+        body = self.request("GET", "/tag/list")
+        return {str(t["name"]): t for t in body or [] if isinstance(t, dict) and t.get("name")}
+
+    def put_tag(self, name: str, *, max_budget: float, duration: str, exists: bool) -> None:
+        self.request(
+            "POST",
+            "/tag/update" if exists else "/tag/new",
+            json={"name": name, "max_budget": max_budget, "budget_duration": duration},
+        )
+
+    def delete_tag(self, name: str) -> None:
+        self.request("POST", "/tag/delete", json={"name": name}, missing_ok=True)
+
     def delete_deployment(self, model_id: str) -> bool:
         """Remove a deployment; False if it was already gone."""
         return (
