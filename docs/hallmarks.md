@@ -578,7 +578,7 @@ a finished phase is left open. CI runs them as their own lane.
 | B02 | Register a new version under a served name | Routes point at hallmarks, not at names | 2 | `test_b02_a_new_version_under_a_served_name_changes_nothing` |
 | B03 | Edit the prompt after its hallmark | The record no longer matches its digest, so the hallmark goes stale | 2 | `test_b03_a_prompt_edited_after_its_hallmark_is_refused_and_goes_stale` |
 | B04 | Re-version the golden set after evaluation | Golden sets are bound by name, so the hallmark goes stale | 2 | `test_b04_a_golden_set_re_versioned_after_evaluation_stales_the_hallmark` |
-| B05 | Swap or update the judge | Judges are bound by name; recalibration is required (I3) | 5 | open |
+| B05 | Swap or update the judge | Judges are bound by name, model and prompt; recalibration is required (I3) | 5 | `test_b05_swapping_the_judges_model_needs_a_new_calibration` |
 | B06 | Loosen the policy after the decision | Re-decision under the new policy; policy edits need an approver and are audited | 2 | `test_b06_a_looser_policy_needs_an_approver_and_decides_again` |
 | B07 | Call the governed model on the gateway directly | Key scoping | 3 | open |
 | B08 | Pin a request to an unhallmarked version | Pins resolve only within hallmarks | 2 | `test_b08_a_pin_to_an_unhallmarked_version_is_refused` |

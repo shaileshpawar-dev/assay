@@ -379,6 +379,20 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
     "CREATE UNIQUE INDEX IF NOT EXISTS ix_jobs_idempotency ON jobs (idempotency_key) "
     "WHERE idempotency_key IS NOT NULL",
     "CREATE INDEX IF NOT EXISTS ix_job_logs ON job_logs (job_id, id)",
+    # Phase 5: a judge may gate only under a calibration that holds (I3).
+    """
+    CREATE TABLE IF NOT EXISTS judge_calibrations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        judge TEXT NOT NULL,
+        identity TEXT NOT NULL,
+        locale TEXT NOT NULL,
+        report TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_judge_cal ON judge_calibrations (judge, locale, id)",
 )
 
 # Statements added from Phase 1 on. They must run unchanged on Postgres

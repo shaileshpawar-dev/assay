@@ -454,3 +454,11 @@ class AuthenticationError(AssayError):
 class AuthorizationError(AssayError):
     code = "authorization_failed"
     http_status = 403
+
+
+class JudgeNotCalibratedError(AssayError):
+    """A judge without a calibration that holds cannot produce gating
+    evidence (I3, Phase 5)."""
+
+    code = "judge_not_calibrated"
+    http_status = 409
