@@ -85,7 +85,7 @@ def test_a_malformed_prompt_is_refused_with_every_reason(api_client):
     ("kind", "reason"),
     [
         ("model", "registered by training or upload"),
-        ("judge", "Phase 5"),
+        ("judge", "not a judge"),
         ("endpoint_config", "Phase 7"),
         ("hallmark", "unknown artifact kind"),
     ],

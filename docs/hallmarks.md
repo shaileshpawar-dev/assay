@@ -150,6 +150,7 @@ release:
 prompts:
   require_golden_set: true   # a prompt hallmark must name a golden set
   require_output_schema: true
+  # evaluation: measured quality against the serving version (docs/evaluation.md)
 ```
 
 Policies registered in Phase 1 are read with these defaults. Their digests do

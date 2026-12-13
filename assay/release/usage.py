@@ -273,22 +273,25 @@ def usage_on_route(
 
 ONLINE_SCORES_SQL = (
     "SELECT metadata FROM llm_traces WHERE hallmark_id = ? AND created_at >= ? "
-    "AND created_at < ? AND (variant IS NULL OR variant <> 'shadow') AND status = 'ok'"
+    "AND created_at < ? AND (variant IS NULL OR variant <> 'shadow') AND status = 'ok' "
+    "ORDER BY created_at"
 )
 
 
 def online_scores(
     hallmark_id: str, since: str, until: str, *, db: Database | None = None
-) -> list[float]:
-    """The online quality scores (trace metadata ``online_score``, set by the
-    sampled online evaluator, Phase 6) of ``hallmark_id``'s live calls in a window."""
+) -> list[tuple[str | None, float]]:
+    """The grades the online evaluator (assay.llmops.online_judge) gave
+    ``hallmark_id``'s live calls in a window, oldest first, each with the
+    identity of the judge that gave it."""
     db = db or get_database()
-    scores: list[float] = []
+    scores: list[tuple[str | None, float]] = []
     for row in db.query(ONLINE_SCORES_SQL, (hallmark_id, since, until)):
         try:
-            value = json.loads(row["metadata"] or "{}").get("online_score")
+            meta = json.loads(row["metadata"] or "{}")
+            value = meta.get("online_score")
         except (ValueError, AttributeError):
             continue
         if isinstance(value, int | float) and not isinstance(value, bool):
-            scores.append(float(value))
+            scores.append((meta.get("online_judge"), float(value)))
     return scores

@@ -414,6 +414,12 @@ replay, and the judge-vs-hidden-label agreement. The phases behind them:
 [hardening](docs/hardening.md), and the gateway ([gateway.md](docs/gateway.md),
 `python -m scripts.gateway_smoke` for a no-download end-to-end run).
 
+`python -m scripts.release_demo` runs the whole prompt release loop on a real
+local server in about half a minute, with nothing downloaded: evaluation, hallmark,
+a graded canary that settles, and a worse one withdrawn on its grades. Add
+`--serve` to keep its console up. Its upstream and judge are stubs, so it shows
+Assay's behaviour and nothing about a model.
+
 Not yet evidenced: ESCI and MSLR-WEB10K fixtures, real judge models, GPU
 performance frontiers, Postgres/MinIO/Kubernetes, and a live LiteLLM proxy.
 

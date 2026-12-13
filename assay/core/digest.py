@@ -43,6 +43,7 @@ DOMAINS = frozenset(
         "judge",
         "audit",
         "gateway_deployment",
+        "prompt_evaluation",
     }
 )
 

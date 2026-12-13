@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from assay.api.security import request_actor
 from assay.core.exceptions import ArtifactNotFoundError
+from assay.jobs.runner import get_job_runner
 from assay.registry.artifacts import (
     ArtifactEntry,
     ArtifactKind,
@@ -147,6 +148,38 @@ def render_prompt(name: str, version: int, payload: RenderPromptRequest) -> dict
         "system": rendered.system,
         "prompt": rendered.prompt,
     }
+
+
+class EvaluatePromptRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    golden_set: str = Field(min_length=1, max_length=64)
+
+
+@router.post(
+    "/prompt/{name}/versions/{version}/evaluate",
+    status_code=202,
+    summary="Answer a golden set with this version and the one its route serves",
+)
+def evaluate_prompt_version(
+    name: str, version: int, payload: EvaluatePromptRequest, request: Request
+) -> dict[str, Any]:
+    """Queued as a job: it calls the route's endpoint twice per eval item. The
+    stored answers are what a hallmark is decided on where the policy sets
+    ``prompts.evaluation`` (docs/evaluation.md)."""
+    ArtifactRepository().get(ArtifactKind.PROMPT, name, version)
+    actor = request_actor(request)
+    job = get_job_runner().submit(
+        "prompt_evaluation",
+        {
+            "name": name,
+            "version": version,
+            "golden_set": payload.golden_set,
+            "actor": actor,
+        },
+        requested_by=actor,
+    )
+    return {"job": job, "poll": f"/api/v1/jobs/{job['id']}"}
 
 
 @router.get(

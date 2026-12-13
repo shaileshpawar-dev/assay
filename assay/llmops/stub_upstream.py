@@ -9,6 +9,9 @@ the request picks the behaviour:
   (``support/summary``): ``{"summary": <the start of the last user message>,
   "priority": "p3"}``;
 - ``stub-text``: the last user message echoed back as plain text;
+- ``stub-judge``: a judge's grade, 3 for a message that holds the example
+  prompt's JSON shape and 0 for one that does not -- enough to run the online
+  evaluator end to end, and no evidence about any judge;
 - ``stub-error``: HTTP 500, as an upstream failure.
 
 A request with ``"stream": true`` is answered the way OpenAI-compatible
@@ -70,6 +73,9 @@ def reply(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     last = str(users[-1]) if users else ""
     if model == "stub-text":
         content = last
+    elif model == "stub-judge":
+        grade = 3 if '"priority"' in last else 0
+        content = json.dumps({"score": grade, "rationale": "stub: looked for the JSON shape"})
     else:
         content = json.dumps(
             {"summary": " ".join(last.split())[:SUMMARY_CHARS], "priority": "p3"},

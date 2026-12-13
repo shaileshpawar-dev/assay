@@ -22,12 +22,13 @@ from assay.api.security import request_actor
 from assay.core.exceptions import HallmarkError, PromotionRefusedError
 from assay.deployment.manager import get_deployment_manager
 from assay.gateway.budgets import budget_view
+from assay.llmops.online_judge import judge_status, online_rules, route_drift
 from assay.release.controller import MAX_STEP_SECONDS, MAX_STEPS, CanaryController
 from assay.release.guard import hallmark_problem
 from assay.release.hallmarks import get_hallmark_store
 from assay.release.promotion import PromptRoutes
 from assay.release.routes import Route, get_route_store
-from assay.release.usage import DEFAULT_WINDOW, usage_on_route
+from assay.release.usage import DEFAULT_WINDOW, online_scores, usage_on_route, window_bounds
 from assay.schemas.common import DeploymentStrategy
 from assay.schemas.deployment import DeploymentRequest
 
@@ -273,6 +274,38 @@ def route_usage(
         "window": window,
         "hallmarks": usage_on_route(found, window),
         "budget": budget_view(found.name),
+    }
+
+
+@router.get("/{route:path}/online", summary="Online quality grades and drift on a route")
+def route_online(
+    route: str, window: str = Query(default=DEFAULT_WINDOW, max_length=8)
+) -> dict[str, Any]:
+    """The policy's judge and whether it may gate in each locale, the grades of
+    each hallmark that served on it in ``window``, and the route's drift: its
+    last day against the six before (docs/online.md)."""
+    found = get_route_store().get(route)
+    rules = online_rules()
+    since, until = (
+        t.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        for t in window_bounds(window)
+    )
+    grades = {}
+    # As in usage: one that served in the window but is no longer named counts,
+    # so a withdrawn canary's grades can still be read.
+    for hallmark_id in [u["hallmark_id"] for u in usage_on_route(found, window)]:
+        scores = [s for _, s in online_scores(hallmark_id, since, until)]
+        grades[hallmark_id] = {
+            "graded": len(scores),
+            "mean": sum(scores) / len(scores) if scores else None,
+        }
+    return {
+        "route": found.name,
+        "window": window,
+        "rules": rules.model_dump(mode="json"),
+        "judge": judge_status(rules.judge, min_kappa=rules.min_kappa) if rules.judge else None,
+        "grades": grades,
+        "drift": route_drift(found.name),
     }
 
 

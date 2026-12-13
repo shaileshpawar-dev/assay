@@ -59,7 +59,7 @@ from assay.core.exceptions import (
 )
 from assay.core.logging import get_logger
 from assay.core.utils import parse_iso, utcnow
-from assay.llmops.online_eval import online_delta
+from assay.llmops.online_eval import OnlineDelta, online_delta
 from assay.policy.spec import SloRules
 from assay.registry.artifacts import ArtifactRepository
 from assay.release.dependencies import policy_for_scope
@@ -83,6 +83,8 @@ MAX_STEPS = 10
 MAX_STEP_SECONDS = 86_400
 # A call traced in the very millisecond a step is judged still counts in it.
 _NOW_INCLUDED = timedelta(milliseconds=1)
+# How far before a run the baseline's graded calls still count.
+_BASELINE_LOOKBACK = timedelta(days=1)
 
 # --------------------------------------------------------------------------- #
 # SQL
@@ -178,9 +180,10 @@ class Breach:
         if self.slo == "max_p95_latency_ms":
             return f"{label} {self.observed:.0f} ms, over the {self.limit:g} ms allowed"
         if self.slo == "online_quality":
+            bar = f"-{self.limit:g}" if self.limit else "zero"
             return (
                 f"{label} {self.observed:+.4f} vs the baseline, its 95% upper bound "
-                f"below -{self.limit:g}"
+                f"below {bar}"
             )
         return f"{label} {self.observed:.1%}, over the {self.limit:.1%} allowed"
 
@@ -601,14 +604,22 @@ class CanaryController:
         step = _figures(run.results[-1], usage)
         enough = usage.calls >= slo.min_calls_per_step
         breaches = judge(usage, slo) if enough else []
-        if not breaches and slo.online_min_scored is not None:
-            breaches = self._online(run, slo, now)
         if breaches:
             return self._withdraw(
                 tx, run, now, step, "; ".join(b.text() for b in breaches), breaches
             )
         elapsed = now - started
-        if enough and elapsed >= timedelta(seconds=run.step_seconds):
+        due = elapsed >= timedelta(seconds=run.step_seconds)
+        # Online quality is judged once, when the step's time is up: testing it
+        # at every heartbeat would withdraw good canaries by chance.
+        quality = None
+        if enough and due and slo.online_min_scored is not None:
+            quality = self._online(run, slo, now)
+            if quality.decision == "rollback":
+                worse = Breach("online_quality", quality.delta, slo.online_tolerance)
+                return self._withdraw(tx, run, now, step, worse.text(), (worse,))
+        ungraded = quality is not None and quality.decision == "wait"
+        if enough and due and not ungraded:
             held = step.model_copy(update={"outcome": "held", "ended_at": _iso(now)})
             problem = self._problem(run.route, record)
             if problem is not None:
@@ -617,23 +628,35 @@ class CanaryController:
                 return self._settle(tx, run, now, held)
             run = self._save(tx, run, now, results=(*run.results[:-1], held))
             return self._step(tx, run, run.step_index + 1, now)
-        if not enough and elapsed >= timedelta(seconds=2 * run.step_seconds):
-            return self._inconclusive(tx, run, now, step, slo.min_calls_per_step)
+        if elapsed >= timedelta(seconds=2 * run.step_seconds):
+            why = (
+                f"{step.calls} of the {slo.min_calls_per_step} calls a step needs came"
+                if quality is None
+                else f"{quality.n_canary} of the canary's calls and {quality.n_current} of "
+                f"the baseline's were graded, of the {slo.online_min_scored} each needs,"
+            )
+            return self._inconclusive(
+                tx, run, now, step, why, "too_few_scores" if ungraded else "too_few_calls"
+            )
         return self._save(tx, run, now, results=(*run.results[:-1], step))
 
-    def _online(self, run: CanaryRun, slo: SloRules, now: datetime) -> list[Breach]:
-        """Phase 6: the canary's scored calls against the baseline's in this step."""
+    def _online(self, run: CanaryRun, slo: SloRules, now: datetime) -> OnlineDelta:
+        """Phase 6: the canary's graded calls in this step against the baseline's
+        since a day before the run. The baseline's window is longer because it
+        serves nothing at the last step, where the canary has every call. Only
+        grades of one judge are compared: the one that last graded the canary."""
         assert run.step_started_at is not None and slo.online_min_scored is not None
-        window = (run.step_started_at, _iso(now + _NOW_INCLUDED))
-        delta = online_delta(
-            online_scores(run.hallmark_id, *window, db=self.db),
-            online_scores(run.baseline_id, *window, db=self.db),
+        until = _iso(now + _NOW_INCLUDED)
+        before = _iso(parse_iso(run.created_at) - _BASELINE_LOOKBACK)
+        canary = online_scores(run.hallmark_id, run.step_started_at, until, db=self.db)
+        baseline = online_scores(run.baseline_id, before, until, db=self.db)
+        identity = canary[-1][0] if canary else None
+        return online_delta(
+            [s for j, s in canary if j == identity],
+            [s for j, s in baseline if j == identity],
             min_sample=slo.online_min_scored,
             tolerance=slo.online_tolerance,
         )
-        if delta.decision != "rollback":
-            return []
-        return [Breach("online_quality", delta.delta, slo.online_tolerance)]
 
     def _problem(self, route_name: str, record: Hallmark) -> str | None:
         """Why the canary may no longer take more of the route, if it may not."""
@@ -779,17 +802,23 @@ class CanaryController:
 
     # -- endings without a route write ------------------------------------------- #
     def _inconclusive(
-        self, tx: Connection, run: CanaryRun, now: datetime, step: CanaryStep, needed: int
+        self,
+        tx: Connection,
+        run: CanaryRun,
+        now: datetime,
+        step: CanaryStep,
+        why: str,
+        short: str,
     ) -> CanaryRun:
-        short = step.model_copy(update={"outcome": "too_few_calls", "ended_at": _iso(now)})
+        ended = step.model_copy(update={"outcome": short, "ended_at": _iso(now)})
         outcome = (
-            f"inconclusive at {run.place}: {step.calls} of the {needed} calls a step needs came "
+            f"inconclusive at {run.place}: {why} "
             f"in {2 * run.step_seconds} s, so the step proves nothing. The canary keeps "
             f"{run.weight:g}% of the traffic: promote it, withdraw it by promoting "
             f"{run.baseline_id} directly, or start the run again"
         )
         return self._close(
-            tx, run, INCONCLUSIVE, outcome, now, results=(*run.results[:-1], short)
+            tx, run, INCONCLUSIVE, outcome, now, results=(*run.results[:-1], ended)
         )
 
     def _interrupted(

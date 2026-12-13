@@ -265,7 +265,9 @@ class DecisionService:
                         digest=golden.digest,
                     )
                 )
-            checks, upstream = self._prompt_checks(spec, scope, active, request, golden)
+            checks, upstream = self._prompt_checks(
+                spec, scope, active, request, golden, record
+            )
             author = record.author
         draft = HallmarkDraft(
             id=hallmark_id or new_hallmark_id(),
@@ -416,8 +418,11 @@ class DecisionService:
         active: ActivePolicy,
         request: HallmarkRequest,
         golden: Artifact | None,
+        artifact: Artifact,
+        reissue_of: Hallmark | None = None,
     ) -> tuple[list[Check], Upstream | None]:
-        """Structural checks (Phase 2); measured quality is Phase 4."""
+        """Structural checks, then measured quality where the policy asks for it.
+        ``reissue_of`` is the hallmark being re-decided, held to its own evidence."""
         checks = [_route_check(spec.target_route, scope.route, "the prompt's target route")]
         rules = active.policy.prompts
         if golden is not None:
@@ -451,6 +456,27 @@ class DecisionService:
             )
         upstream, check = self._upstream(scope.route)
         checks.append(check)
+        # Quality is asked of production only: staging is where it is tried.
+        if rules.evaluation is not None and scope.stage == "production":
+            from assay.golden.prompt_eval import CHECK, quality_check
+
+            recorded = None
+            if reissue_of is not None:
+                recorded = next(
+                    (c for c in reissue_of.checks if c.name == CHECK),
+                    Check(name=CHECK, passed=False),
+                )
+            checks.append(
+                quality_check(
+                    artifact,
+                    scope.route,
+                    golden,
+                    rules.evaluation,
+                    self.settings.invoke.endpoint_for(scope.route),
+                    repository=self.repository,
+                    recorded=recorded,
+                )
+            )
         return checks, upstream
 
     def _renders(self, spec: PromptSpec, golden: Artifact) -> Check:
@@ -829,6 +855,8 @@ class DecisionService:
             active,
             request,
             self._golden_set(request.golden_set),
+            artifact,
+            record,
         )
         return checks
 

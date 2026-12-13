@@ -111,6 +111,22 @@ class ReleaseRules(BaseModel):
     max_age_days: int | None = Field(default=None, ge=1, le=3650)
 
 
+class EvaluationRules(BaseModel):
+    """What a prompt version must show against the version its route serves, on
+    the same golden items (docs/evaluation.md)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    scorer: Literal["fields_match", "exact_match", "token_f1", "json_valid"] = "fields_match"
+    rule: Literal["superiority", "non_inferiority"] = "non_inferiority"
+    # Superiority: the improvement the lower bound must clear.
+    min_effect: float = Field(default=0.0, ge=0, le=1)
+    # Non-inferiority: the loss the lower bound must rule out.
+    margin: float = Field(default=0.02, gt=0, le=1)
+    # A handful of items that happen to agree prove nothing.
+    min_items: int = Field(default=30, ge=10, le=100_000)
+
+
 class PromptRules(BaseModel):
     """What a prompt hallmark needs besides its structural checks."""
 
@@ -118,6 +134,8 @@ class PromptRules(BaseModel):
 
     require_golden_set: bool = True
     require_output_schema: bool = True
+    # None: a prompt is decided on its structural checks alone.
+    evaluation: EvaluationRules | None = None
 
 
 class SloRules(BaseModel):
@@ -133,9 +151,9 @@ class SloRules(BaseModel):
     max_p95_latency_ms: float | None = Field(default=None, gt=0)
     # A step with fewer calls than this proves nothing either way.
     min_calls_per_step: int = Field(default=20, ge=1, le=100_000)
-    # Phase 6: once both sides have this many scored calls (trace metadata
-    # ``online_score``) in the step, a canary whose online quality is shown
-    # worse than the baseline's is withdrawn. None: not checked.
+    # Phase 6 (docs/online.md): a step also needs this many calls of the canary
+    # and of the baseline graded by ``gateway.online``'s judge, and a canary
+    # shown worse is withdrawn. None: online quality is not checked.
     online_min_scored: int | None = Field(default=None, ge=10, le=100_000)
     online_tolerance: float = Field(default=0.0, ge=0, le=1)
 
@@ -215,6 +233,18 @@ class GuardrailRules(BaseModel):
         return self
 
 
+class OnlineRules(BaseModel):
+    """Which judge grades live calls, and how many of them (docs/online.md)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    # A registered ``judge`` artifact; None: live calls are not graded.
+    judge: str | None = Field(default=None, min_length=1, max_length=200)
+    sample_rate: float = Field(default=0.1, gt=0, le=1)
+    # The agreement with people a judge needs, as the lower bound of its kappa.
+    min_kappa: float = Field(default=0.6, ge=0, le=1)
+
+
 class GatewayRules(BaseModel):
     """How calls through prompt routes are run (Phase 3, docs/gateway.md,
     Policy): the SLOs a canary must hold, a budget per route, a cap on every
@@ -226,6 +256,16 @@ class GatewayRules(BaseModel):
     budget: BudgetRules = Field(default_factory=BudgetRules)
     max_tokens: int | None = Field(default=None, ge=1, le=1_000_000)
     guardrails: GuardrailRules = Field(default_factory=GuardrailRules)
+    online: OnlineRules = Field(default_factory=OnlineRules)
+
+    @model_validator(mode="after")
+    def _graded(self) -> GatewayRules:
+        if self.slo.online_min_scored is not None and self.online.judge is None:
+            raise ValueError(
+                "slo.online_min_scored needs online.judge: with no judge no call is "
+                "graded, so no canary could ever advance"
+            )
+        return self
 
     def at_defaults(self) -> bool:
         return self.model_dump(mode="json") == _DEFAULT_GATEWAY
@@ -246,13 +286,29 @@ class Policy(BaseModel):
     prompts: PromptRules = Field(default_factory=PromptRules)
     gateway: GatewayRules = Field(default_factory=GatewayRules)
 
+    def _dump(self) -> dict[str, Any]:
+        """Every field, without ``prompts.evaluation`` while it is unset: the
+        policies written before it existed keep their digests."""
+        content = self.model_dump(mode="json")
+        if self.prompts.evaluation is None:
+            del content["prompts"]["evaluation"]
+        return content
+
     def content(self) -> dict[str, Any]:
         """The content its digest covers: every field, defaults filled in --
         except the ``gateway`` section while all of it holds its defaults, so a
-        policy written before the section existed keeps its digest."""
-        content = self.model_dump(mode="json")
+        policy written before the section existed keeps its digest. The fields
+        Phase 6 added to the section are left out at their defaults too."""
+        content = self._dump()
         if self.gateway.at_defaults():
             del content["gateway"]
+            return content
+        gateway = content["gateway"]
+        if self.gateway.online == OnlineRules():
+            del gateway["online"]
+        for name in ("online_min_scored", "online_tolerance"):
+            if getattr(self.gateway.slo, name) == SloRules.model_fields[name].default:
+                del gateway["slo"][name]
         return content
 
     def decision_content(self) -> dict[str, Any]:
@@ -260,7 +316,7 @@ class Policy(BaseModel):
         ``gateway`` section. A hallmark binds the policy in force by these
         (:func:`assay.release.dependencies.check_policy`), so changing a budget
         or a guardrail applies from the next call and re-decides nothing."""
-        content = self.model_dump(mode="json")
+        content = self._dump()
         del content["gateway"]
         return content
 

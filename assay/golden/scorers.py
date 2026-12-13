@@ -31,6 +31,21 @@ def token_f1(output: Any, reference: Any) -> float:
     return 2 * precision * recall / (precision + recall)
 
 
+def fields_match(output: Any, reference: Any) -> float:
+    """The share of ``reference``'s fields that the JSON object ``output`` has
+    with the same value. Fields the reference does not name are not judged."""
+    if not isinstance(reference, dict) or not reference:
+        raise ValueError("fields_match needs a reference object with at least one field")
+    if not isinstance(output, dict):
+        try:
+            output = json.loads(str(output))
+        except ValueError:
+            return 0.0
+    if not isinstance(output, dict):
+        return 0.0
+    return sum(k in output and output[k] == v for k, v in reference.items()) / len(reference)
+
+
 def json_valid(output: Any, reference: Any = None) -> float:
     if isinstance(output, dict | list):
         return 1.0
@@ -55,6 +70,7 @@ def ndcg_at(k: int) -> Callable[[Sequence[str], dict[str, float]], float]:
 
 
 SCORERS: dict[str, Callable[..., float]] = {
+    "fields_match": fields_match,
     "exact_match": exact_match,
     "token_f1": token_f1,
     "json_valid": json_valid,

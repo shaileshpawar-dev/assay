@@ -507,6 +507,24 @@ PORTABLE_SCHEMA_STATEMENTS: tuple[str, ...] = (
         PRIMARY KEY (route, revision)
     )
     """,
+    # ---------------- prompt evaluations (docs/evaluation.md) -------------- #
+    # Both versions' answers to a golden set's eval items. ``id`` is the
+    # digest of ``content``; the digests beside it are what it is found by.
+    """
+    CREATE TABLE IF NOT EXISTS prompt_evaluations (
+        id TEXT PRIMARY KEY,
+        candidate TEXT NOT NULL,
+        incumbent TEXT NOT NULL,
+        golden_set TEXT NOT NULL,
+        endpoint TEXT NOT NULL,
+        model TEXT NOT NULL,
+        content TEXT NOT NULL,
+        requested_by TEXT,
+        created_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_prompt_evaluations ON prompt_evaluations "
+    "(candidate, incumbent, golden_set)",
     # ---------------- canary runs (v8, docs/gateway.md) -------------------- #
     # The release controller's runs: a prompt canary stepped through shares
     # of its route's traffic. ``revision`` is the route revision the run last

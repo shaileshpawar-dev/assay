@@ -19,12 +19,13 @@ import yaml
 from assay.core.exceptions import (
     CanaryNotFoundError,
     CanaryRunningError,
+    PolicyError,
     PromotionRefusedError,
 )
 from assay.golden.sets import load_manifest
 from assay.llmops.token_tracking import TraceStore
 from assay.policy.active import GATE_POLICY, active_policy
-from assay.policy.spec import SloRules
+from assay.policy.spec import SloRules, parse_policy
 from assay.registry.artifacts import ArtifactRepository
 from assay.registry.kinds import register_artifact
 from assay.release.controller import (
@@ -583,45 +584,91 @@ def test_the_heartbeat_advances_every_running_run(released, db):
     assert advanced.id == run.id and advanced.status == WITHDRAWN
 
 
-def _score(db, hallmark, value):
-    """Give every live call of ``hallmark`` the online score ``value``."""
+def _graded_policy(repo, needed):
+    """The rules in force, with online quality held to ``needed`` grades a side."""
+    rules = active_policy(repository=repo).policy.decision_content()
+    gateway = {"slo": {"online_min_scored": needed}, "online": {"judge": "quality"}}
+    register_artifact(repo, "policy", GATE_POLICY, {**rules, "gateway": gateway})
+
+
+def _grade(db, hallmark, value, judge="quality|m|1"):
+    """What the online evaluator writes for every call of ``hallmark``."""
     db.execute(
         "UPDATE llm_traces SET metadata = ? WHERE hallmark_id = ?",
-        (json.dumps({"online_score": value}), hallmark.id),
+        (json.dumps({"online_score": value, "online_judge": judge}), hallmark.id),
     )
 
 
-@pytest.mark.parametrize(("canary", "status"), [(0.5, WITHDRAWN), (0.9, None)])
-def test_online_quality_shown_worse_than_the_baseline_withdraws_the_canary(
-    released, controller, clock, db, repo, canary, status
+def test_a_canary_graded_worse_is_withdrawn_when_the_step_ends(
+    released, controller, clock, db, repo
 ):
     first, second = released
-    _policy(repo, online_min_scored=20)
+    _graded_policy(repo, 20)
     run = controller.start(ROUTE, second.id, steps=[10, 50], step_seconds=300, actor="pat")
-
     _calls(db, second, 20, 5)
     _calls(db, first, 20, 6)
-    _score(db, first, 0.9)
-    _score(db, second, canary)
-    run = controller.advance(run.id, now=clock.to(10))
+    _grade(db, first, 0.9)
+    _grade(db, second, 0.5)
 
-    if status is None:
-        assert run.status != WITHDRAWN
-        return
+    # Quality is judged once, when the step's time is up, not at every tick.
+    assert controller.advance(run.id, now=clock.to(10)).status == RUNNING
+    run = controller.advance(run.id, now=clock.to(300))
+
     assert run.status == WITHDRAWN
     assert "online quality delta -0.4000 vs the baseline" in run.outcome
     assert [b["slo"] for b in run.results[-1].breaches] == ["online_quality"]
     assert _route().traffic == {first.id: 100.0}
 
 
-def test_too_few_scored_calls_never_withdraw_on_online_quality(
+def test_the_last_step_is_graded_against_the_baselines_earlier_calls(
     released, controller, clock, db, repo
 ):
+    """At 100% the baseline serves nothing, so its calls come from before."""
     first, second = released
-    _policy(repo, online_min_scored=50)
-    run = controller.start(ROUTE, second.id, steps=[10, 50], step_seconds=300, actor="pat")
+    _graded_policy(repo, 20)
+    run = controller.start(ROUTE, second.id, steps=[50], step_seconds=60, actor="pat")
     _calls(db, second, 20, 5)
     _calls(db, first, 20, 6)
-    _score(db, first, 0.9)
-    _score(db, second, 0.1)
-    assert controller.advance(run.id, now=clock.to(10)).status != WITHDRAWN
+    _grade(db, first, 0.9)
+    _grade(db, second, 0.9)
+    run = controller.advance(run.id, now=clock.to(60))
+    assert (run.status, run.step_index) == (RUNNING, 1)
+
+    _calls(db, second, 20, 70)
+    _grade(db, second, 0.4)
+    run = controller.advance(run.id, now=clock.to(120))
+
+    assert run.status == WITHDRAWN and "online quality" in run.outcome
+    assert _route().traffic == {first.id: 100.0}
+
+
+@pytest.mark.parametrize("judge", [None, "quality|another-model|1"])
+def test_a_step_without_enough_comparable_grades_never_advances(
+    released, controller, clock, db, repo, judge
+):
+    """None graded, or the sides graded by different judges: nothing is shown,
+    so the canary neither advances nor is withdrawn."""
+    first, second = released
+    _graded_policy(repo, 20)
+    run = controller.start(ROUTE, second.id, steps=[10, 50], step_seconds=60, actor="pat")
+    _calls(db, second, 20, 5)
+    _calls(db, first, 20, 6)
+    if judge is not None:
+        _grade(db, first, 0.9)
+        _grade(db, second, 0.1, judge=judge)
+
+    assert controller.advance(run.id, now=clock.to(60)).step_index == 0
+    run = controller.advance(run.id, now=clock.to(120))
+
+    assert run.status == INCONCLUSIVE
+    assert run.results[-1].outcome == "too_few_scores"
+    assert "of the baseline's were graded, of the 20 each needs" in run.outcome
+    assert _route().traffic == {first.id: 90.0, second.id: 10.0}
+
+
+def test_online_quality_without_a_judge_is_refused_and_defaults_keep_digests():
+    with pytest.raises(PolicyError, match=r"needs online\.judge"):
+        parse_policy({"gateway": {"slo": {"online_min_scored": 20}}})
+    older = parse_policy({"gateway": {"slo": {"max_error_rate": 0.2}}}).content()
+    assert "online" not in older["gateway"]
+    assert not [k for k in older["gateway"]["slo"] if k.startswith("online")]

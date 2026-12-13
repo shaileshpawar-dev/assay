@@ -584,6 +584,149 @@ def cmd_eval_paired(args: argparse.Namespace) -> int:
     return {"promote": 0, "refuse": 1, "underpowered": 3}[result.outcome]
 
 
+def cmd_eval_prompt(args: argparse.Namespace) -> int:
+    """Answer a golden set with a prompt version and the one its route serves."""
+    from assay.golden.prompt_eval import evaluate_prompt
+
+    result = evaluate_prompt(
+        args.name,
+        args.version,
+        args.golden_set,
+        actor="cli",
+        concurrency=args.concurrency,
+    )
+    _out(result, as_json=True)
+    return 0
+
+
+def cmd_eval_performance(args: argparse.Namespace) -> int:
+    """Two configured endpoints under the same load, through the I7 gate."""
+    from assay.core.config import get_settings
+    from assay.golden.sets import read_jsonl
+    from assay.release.performance import gate, load_run
+
+    endpoints = get_settings().invoke.endpoints
+    missing = {args.candidate, args.baseline} - endpoints.keys()
+    if missing:
+        print(f"not in invoke.endpoints: {', '.join(sorted(missing))}", file=sys.stderr)
+        return 2
+    if args.runs < 3:
+        print("the gate needs at least 3 runs a side", file=sys.stderr)
+        return 2
+    prompts = [str(r["prompt"]) for r in read_jsonl(Path(args.prompts))]
+    runs: dict[str, list[list[float]]] = {"candidate": [], "baseline": []}
+    # Alternating, so a slow minute on the machine falls on both sides.
+    for _ in range(args.runs):
+        for side, name in (("candidate", args.candidate), ("baseline", args.baseline)):
+            e = endpoints[name]
+            runs[side].append(
+                load_run(
+                    e.base_url,
+                    e.model,
+                    prompts,
+                    concurrency=args.concurrency,
+                    timeout=e.timeout_seconds,
+                    api_key=e.api_key.get_secret_value() if e.api_key else None,
+                )
+            )
+    decision = gate(runs["candidate"], runs["baseline"], tolerance=args.tolerance)
+    _out(decision.as_dict(), as_json=True)
+    return 0 if decision.outcome == "promote" else 1
+
+
+def cmd_judges_calibrate(args: argparse.Namespace) -> int:
+    """Grade people's labelled items with a registered judge and record how far
+    they agree."""
+    import httpx
+
+    from assay.core.config import get_settings
+    from assay.golden.judges import JudgeCalibrations, calibrate, score
+    from assay.golden.sets import read_jsonl
+    from assay.llmops.online_judge import completer, load_judge
+
+    judge, name, endpoint = load_judge(args.name, get_settings())
+    rows = read_jsonl(Path(args.labels))
+    judged: list[int] = []
+    kept: list[Any] = []
+    with httpx.Client() as client:
+        ask = completer(name, endpoint, client)
+        for row in rows:
+            try:
+                judged.append(score(judge, ask, str(row["input"]), str(row["output"]))[0])
+                kept.append(row)
+            except ValueError:
+                continue
+    unreadable = len(rows) - len(kept)
+    if len(kept) < 30 or unreadable > 0.05 * len(rows):
+        print(
+            f"not recorded: {len(kept)} of {len(rows)} answers were on the scale; a "
+            "calibration needs at least 30, and at most 5% unreadable",
+            file=sys.stderr,
+        )
+        return 2
+    twice = [r for r in kept if "human2" in r]
+    report = calibrate(
+        judge,
+        judged,
+        [int(r["human"]) for r in kept],
+        locale=args.locale,
+        lengths=[len(str(r["output"])) for r in kept],
+        relabelled=(
+            ([int(r["human"]) for r in twice], [int(r["human2"]) for r in twice])
+            if twice
+            else None
+        ),
+    )
+    JudgeCalibrations().record(report)
+    _out({**report.as_dict(), "unreadable": unreadable}, as_json=True)
+    return 0
+
+
+def cmd_judges_status(args: argparse.Namespace) -> int:
+    from assay.llmops.online_judge import judge_status, online_rules
+
+    status = judge_status(args.name, min_kappa=online_rules().min_kappa)
+    _out(status, as_json=True)
+    return 0 if any(v["may_gate"] for v in status["locales"].values()) else 1
+
+
+def cmd_judges_anchors(args: argparse.Namespace) -> int:
+    """Grade the anchors again; a judge that drifted from them is suspended."""
+    import httpx
+
+    from assay.core.config import get_settings
+    from assay.golden.judges import JudgeCalibrations, score
+    from assay.golden.sets import read_jsonl
+    from assay.llmops.online_judge import completer, load_judge
+
+    judge, name, endpoint = load_judge(args.name, get_settings())
+    rows = read_jsonl(Path(args.anchors))
+    with httpx.Client() as client:
+        ask = completer(name, endpoint, client)
+        again = [score(judge, ask, str(r["input"]), str(r["output"]))[0] for r in rows]
+    agrees = JudgeCalibrations().check_anchors(
+        judge, args.locale, [int(r["score"]) for r in rows], again
+    )
+    print("the judge still agrees with its anchors" if agrees else "drifted: suspended")
+    return 0 if agrees else 1
+
+
+def cmd_online_score(args: argparse.Namespace) -> int:
+    from assay.llmops.online_judge import score_traces
+
+    report = score_traces(limit=args.limit)
+    _out(report.as_dict(), as_json=True)
+    return 1 if report.error or report.refused else 0
+
+
+def cmd_online_drift(args: argparse.Namespace) -> int:
+    from assay.llmops.online_judge import route_drift
+
+    report = route_drift(args.route)
+    _out(report, as_json=True)
+    return {"stable": 0, "drift": 1, "too_few_calls": 3}[report["status"]]
+
+
 def cmd_deployments(args: argparse.Namespace) -> int:
     from assay.deployment.manager import get_deployment_manager
 
@@ -1847,6 +1990,57 @@ def build_parser() -> argparse.ArgumentParser:
     paired.add_argument("--seed", type=int, default=0)
     paired.add_argument("--items", action="store_true", help="include per-item scores")
     paired.set_defaults(func=cmd_eval_paired)
+    eprompt = eval_sub.add_parser(
+        "prompt",
+        help="answer a golden set with a prompt version and the one its route serves; "
+        "a hallmark is decided on the stored answers",
+    )
+    eprompt.add_argument("name")
+    eprompt.add_argument("version", type=int)
+    eprompt.add_argument("--golden-set", required=True)
+    eprompt.add_argument("--concurrency", type=int, default=4, choices=range(1, 33))
+    eprompt.set_defaults(func=cmd_eval_prompt)
+    perf = eval_sub.add_parser(
+        "performance", help="load two configured endpoints and hold the candidate to I7"
+    )
+    perf.add_argument("candidate", help="an endpoint in invoke.endpoints")
+    perf.add_argument("baseline", help="an endpoint in invoke.endpoints")
+    perf.add_argument("--prompts", required=True, help="JSONL of {id, prompt}")
+    perf.add_argument("--runs", type=int, default=3, help="repeat runs a side, 3 or more")
+    perf.add_argument("--concurrency", type=int, default=4)
+    perf.add_argument("--tolerance", type=float, default=0.05)
+    perf.set_defaults(func=cmd_eval_performance)
+
+    # judges
+    judges = sub.add_parser("judges", help="calibrated LLM judges (docs/judges.md)")
+    judges_sub = judges.add_subparsers(dest="subcommand", required=True)
+    jcal = judges_sub.add_parser(
+        "calibrate", help="measure a judge against people's grades and record it"
+    )
+    jcal.add_argument("name")
+    jcal.add_argument("labels", help="JSONL of {id, input, output, human[, human2]}")
+    jcal.add_argument("--locale", required=True, choices=["en", "ja"])
+    jcal.set_defaults(func=cmd_judges_calibrate)
+    jstatus = judges_sub.add_parser("status", help="where a judge may gate, and why not")
+    jstatus.add_argument("name")
+    jstatus.set_defaults(func=cmd_judges_status)
+    janchors = judges_sub.add_parser(
+        "check-anchors", help="grade the anchors again; drift suspends the judge"
+    )
+    janchors.add_argument("name")
+    janchors.add_argument("anchors", help="JSONL of {id, input, output, score}")
+    janchors.add_argument("--locale", required=True, choices=["en", "ja"])
+    janchors.set_defaults(func=cmd_judges_anchors)
+
+    # online
+    online = sub.add_parser("online", help="online evaluation of live calls (docs/online.md)")
+    online_sub = online.add_subparsers(dest="subcommand", required=True)
+    oscore = online_sub.add_parser("score", help="grade sampled live calls now")
+    oscore.add_argument("--limit", type=int, default=50)
+    oscore.set_defaults(func=cmd_online_score)
+    odrift = online_sub.add_parser("drift", help="a route's last day against the six before")
+    odrift.add_argument("route")
+    odrift.set_defaults(func=cmd_online_drift)
 
     # gateway
     gateway = sub.add_parser("gateway", help="the LiteLLM gateway prompt routes call through")

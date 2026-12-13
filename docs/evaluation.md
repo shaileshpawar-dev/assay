@@ -23,3 +23,38 @@ are synthetic; ESCI and MSLR-WEB10K need downloads and are not yet wired in.
         [--rule non_inferiority --margin 0.02] [--min-effect 0.01] [--items]
 
 Exit code: 0 promote, 1 refuse, 3 underpowered.
+
+## In a prompt's hallmark
+
+```yaml
+prompts:
+  evaluation:              # unset: structural checks only
+    scorer: fields_match   # or exact_match, token_f1, json_valid
+    rule: non_inferiority  # or superiority, with min_effect
+    margin: 0.02
+    min_items: 30
+```
+
+With this in the policy, a production hallmark for a prompt needs the
+`golden_quality` check. First the version is evaluated:
+
+    assay eval prompt support-summary 4 --golden-set support-triage
+
+or `POST /api/v1/artifacts/prompt/{name}/versions/{version}/evaluate`, as a
+job. Each eval item is answered by the candidate and by the version the route
+serves, through the route's endpoint, and both answers are stored under the
+digest of the record. The decision then scores them under the policy's rule and
+calls no model.
+
+- No evaluation of this version, against what the route serves now, on this
+  golden set and model: `evidence_missing`. An edited record counts as none.
+- Fewer than `min_items`, an underpowered result, or eval items quoted in the
+  prompt: refused.
+- Nothing serves the route yet, or the route serves this version: passes, with
+  nothing to beat.
+- A policy change re-decides a hallmark on the answers it was issued on. A
+  hallmark that recorded none goes stale under a policy that asks for them, so
+  evaluate before tightening.
+
+The calls go to the endpoint directly, not through a LiteLLM gateway, and are
+not counted in the route's usage or budget.

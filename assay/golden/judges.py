@@ -11,7 +11,7 @@ their agreement with people clears the policy (I3).
   probes: position inconsistency, length bias (rank correlation of score and
   length), and a self-preference flag when the judge's model family is the
   candidate's.
-- **Gating.** A judge's identity is its name, model and prompt digest. It may
+- **Gating.** A judge's identity is its name, model, and prompt and scale digest. It may
   gate in a locale only under an unexpired, unsuspended calibration of that
   identity whose kappa's lower bound clears the policy's minimum: swapping
   the model or the prompt needs a new calibration (B05). Re-scoring the
@@ -25,15 +25,45 @@ import json
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import timedelta
+from string import Formatter
 from typing import Any
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from assay.core.db import Database, get_database
 from assay.core.exceptions import JudgeNotCalibratedError
 from assay.core.utils import utcnow
 
 Complete = Callable[[str], str]
+
+
+class JudgeSpec(BaseModel):
+    """A registered judge: a pointwise prompt and scale, asked of a configured
+    endpoint. The model is the endpoint's, so it is part of the identity a
+    calibration binds and not of this content."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    endpoint: str = Field(min_length=1, max_length=200)
+    # A str.format template: literal braces are doubled.
+    prompt: str = Field(min_length=1, max_length=20_000)
+    scale: tuple[int, ...] = Field(default=(0, 1, 2, 3), min_length=2, max_length=20)
+
+    @model_validator(mode="after")
+    def _usable(self) -> JudgeSpec:
+        if list(self.scale) != sorted(set(self.scale)):
+            raise ValueError("the scale rises, worst grade first, each grade once")
+        try:
+            fields = {f for _, f, _, _ in Formatter().parse(self.prompt) if f is not None}
+        except ValueError as exc:
+            raise ValueError(f"the prompt is not a template: {exc}") from None
+        if fields != {"input", "output"}:
+            raise ValueError(
+                "the prompt names {input} and {output} and nothing else; write a literal "
+                "brace twice"
+            )
+        return self
 
 
 @dataclass(frozen=True)
@@ -45,7 +75,8 @@ class Judge:
 
     @property
     def identity(self) -> str:
-        digest = hashlib.sha256(self.prompt.encode("utf-8")).hexdigest()[:16]
+        asked = json.dumps([self.prompt, list(self.scale)], ensure_ascii=False)
+        digest = hashlib.sha256(asked.encode("utf-8")).hexdigest()[:16]
         return f"{self.name}|{self.model}|{digest}"
 
 

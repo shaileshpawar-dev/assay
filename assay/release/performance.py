@@ -35,9 +35,13 @@ def load_run(
     concurrency: int = 4,
     timeout: float = 30.0,
     transport: httpx.BaseTransport | None = None,
+    api_key: str | None = None,
 ) -> list[float]:
     """One run: each prompt sent once, ``concurrency`` at a time; latencies in ms."""
-    with httpx.Client(base_url=base_url, timeout=timeout, transport=transport) as client:
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    with httpx.Client(
+        base_url=base_url, timeout=timeout, transport=transport, headers=headers
+    ) as client:
 
         def call(prompt: str) -> float:
             started = time.perf_counter()

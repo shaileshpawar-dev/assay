@@ -302,18 +302,49 @@ PAGES.routes = {
   wire(){ wireRouteActions(); wireUsageWindow(); }
 };
 
+/* Online quality (docs/online.md): the judge, each hallmark's grades, drift. */
+function onlineCard(loaded, win){
+  return card("Online quality", sect(loaded, d => {
+    const j = d.judge, drift = d.drift || {};
+    const judge = !j ? `<p class="dim" style="margin:0">Live calls are not graded: the policy names no judge
+        (<span class="mono">gateway.online.judge</span>).</p>`
+      : j.problem ? `<div class="note">${esc(j.problem)}</div>`
+      : `<p style="margin:0 0 10px">Graded by <span class="mono">${esc(j.judge)}</span> on
+          <span class="mono">${esc(j.model)}</span>, ${pct(d.rules.sample_rate)} of calls.</p>` +
+        table([
+          { label:"Locale", render:x => esc(x.locale) },
+          { label:"May gate", render:x => badge(x.may_gate ? "yes" : "no", x.may_gate ? "ok" : "warn") },
+          { label:"Agreement with people (κ, 95%)", render:x => x.may_gate
+              ? `${x.kappa.toFixed(2)} <span class="dim">${x.kappa_lower.toFixed(2)}–${x.kappa_upper.toFixed(2)}, n=${int(x.n)}</span>`
+              : `<span class="dim">${esc(x.why)}</span>` },
+        ], Object.entries(j.locales).map(([locale, v]) => ({ locale, ...v })), { id:"judgelocales" });
+    const grades = table([
+      { label:"Hallmark", render:x => hallmarkLink(x.id) },
+      { label:"Graded calls", num:true, render:x => int(x.graded) },
+      { label:"Mean grade (0–1)", num:true, render:x => x.mean == null ? NA : x.mean.toFixed(3) },
+    ], Object.entries(d.grades || {}).map(([id, v]) => ({ id, ...v })), { id:"onlinegrades", empty:"No hallmark." });
+    const moved = drift.status === "drift" ? `<div class="note">Drift in ${esc(drift.alerts.join(", ").replace(/_/g, " "))}:
+        the last day differs from the six before it.</div>`
+      : drift.status === "stable" ? `<p class="dim">No drift: the last day matches the six before it.</p>`
+      : `<p class="dim">Drift needs ${int(drift.min_sample)} calls in the last day and in the six before;
+          there are ${int(drift.current_calls)} and ${int(drift.reference_calls)}.</p>`;
+    return judge + `<h4 style="margin:18px 0 8px">Grades</h4>` + grades + `<h4 style="margin:18px 0 8px">Drift</h4>` + moved;
+  }, "online quality"), { sub:`GET /api/v1/routes/{route}/online · last ${esc(win)}` });
+}
+
 async function routeDetail(name){
   const win = usageWindow();
   const res = await loadAll({ r:`/api/v1/routes/${routePath(name)}?history=50`,
                               u:`/api/v1/routes/${routePath(name)}/usage?window=${win}`,
-                              c:`/api/v1/routes/${routePath(name)}/canaries?limit=10` }, 0);
+                              c:`/api/v1/routes/${routePath(name)}/canaries?limit=10`,
+                              o:`/api/v1/routes/${routePath(name)}/online?window=${win}` }, 0);
   if(!res.r.ok) return errorState(res.r.error, "routes");
   const r = res.r.data;
   const hm = r.hallmarks || {};
   const usage = r.kind !== "prompt" ? ""
     : card("Usage", sect(res.u, d => budgetNote(d.budget) + usageTable(d.hallmarks || []), "usage"),
            { flush:true, sub:`GET /api/v1/routes/{route}/usage · last ${win}`, right: windowPicker(win) });
-  const controller = r.kind !== "prompt" ? "" : controllerCard(r, res.c);
+  const controller = r.kind !== "prompt" ? "" : controllerCard(r, res.c) + onlineCard(res.o, win);
   const head = `<div class="grid g4">
       ${kpi("Kind", kindBadge(r.kind), `revision ${esc(String(r.revision))}`)}
       ${kpi("Current", hallmarkLink(r.current), r.current && hm[r.current] ? `v${esc(String(hm[r.current].version))}` : "nothing serves")}
@@ -395,7 +426,7 @@ function invokeResult(body){
    of its last tick. */
 const CANARY_TONE = { running:"info", settled:"ok", withdrawn:"bad", inconclusive:"warn",
                       cancelled:"mute", interrupted:"warn", failed:"bad" };
-const STEP_TONE = { watching:"info", held:"ok", broke:"bad", too_few_calls:"warn", stopped:"mute" };
+const STEP_TONE = { watching:"info", held:"ok", broke:"bad", too_few_calls:"warn", too_few_scores:"warn", stopped:"mute" };
 function canaryBadge(status){ return badge(status || "unknown", CANARY_TONE[status] || "mute", status === "running"); }
 function stepBadge(outcome){ return badge(String(outcome || "—").replace(/_/g, " "), STEP_TONE[outcome] || "mute"); }
 function shareOf(w){ return `${Number(w)}%`; }
@@ -414,6 +445,7 @@ function sloNote(slo){
                 `invalid outputs at most ${pct(slo.max_invalid_output_rate)}`];
   if(slo.max_cost_per_1k_usd != null) held.push(`cost per 1,000 calls at most ${usd(slo.max_cost_per_1k_usd)}`);
   if(slo.max_p95_latency_ms != null) held.push(`p95 latency at most ${ms(slo.max_p95_latency_ms)}`);
+  if(slo.online_min_scored != null) held.push(`online quality not shown worse than the baseline's when the step ends, over ${int(slo.online_min_scored)} graded calls a side`);
   return `<p class="dim" style="font-size:12px;margin:10px 0 0">Held to ${held.join(", ")}, once a step has
     ${esc(String(slo.min_calls_per_step))} calls: the policy in force, read again at every judgement.
     A breach withdraws the canary at once.</p>`;

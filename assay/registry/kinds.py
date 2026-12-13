@@ -24,7 +24,6 @@ from assay.registry.artifacts import (
 
 # Kinds whose schema belongs to a later phase; the registry already stores them.
 _LATER = {
-    ArtifactKind.JUDGE: "Phase 5 (calibrated judges)",
     ArtifactKind.ENDPOINT_CONFIG: "Phase 7 (performance evidence)",
 }
 
@@ -41,6 +40,19 @@ def canonical_content(kind: ArtifactKind, content: Mapping[str, Any]) -> dict[st
         from assay.policy.spec import parse_policy
 
         return parse_policy(content).content()
+    if kind is ArtifactKind.JUDGE:
+        from pydantic import ValidationError
+
+        from assay.golden.judges import JudgeSpec
+
+        try:
+            return JudgeSpec.model_validate(dict(content)).model_dump(mode="json")
+        except ValidationError as exc:
+            problems = "; ".join(
+                f"{'.'.join(str(p) for p in e['loc']) or 'judge'}: {e['msg']}"
+                for e in exc.errors()
+            )
+            raise ArtifactError(f"not a judge: {problems}", kind=kind.value) from None
     if kind is ArtifactKind.MODEL:
         raise ArtifactError(
             "model versions are registered by training or upload, which number them",

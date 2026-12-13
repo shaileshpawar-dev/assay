@@ -20,6 +20,7 @@ AUTOML = "automl"
 RETRAINING = "retraining"
 DEPLOYMENT = "deployment"
 DRIFT_SCAN = "drift_scan"
+PROMPT_EVALUATION = "prompt_evaluation"
 
 
 # --------------------------------------------------------------------------- #
@@ -249,3 +250,22 @@ def reconcile_unowned() -> int:
     return (
         get_training_run_store().reconcile_orphans() + get_automl_store().reconcile_orphans()
     )
+
+
+# --------------------------------------------------------------------------- #
+# Prompt evaluation (docs/evaluation.md)
+# --------------------------------------------------------------------------- #
+@handler(PROMPT_EVALUATION)
+def run_prompt_evaluation(ctx: JobContext) -> dict[str, Any]:
+    from assay.golden.prompt_eval import evaluate_prompt
+
+    payload = ctx.payload
+    result = evaluate_prompt(
+        payload["name"],
+        payload["version"],
+        payload["golden_set"],
+        actor=payload["actor"],
+        checkpoint=ctx.checkpoint,
+    )
+    ctx.link(result["id"])
+    return result
