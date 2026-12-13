@@ -215,6 +215,17 @@ def test_the_performance_gate_runs_against_two_configured_endpoints(
     assert _cli("eval", "performance", "nowhere", "fast", "--prompts", prompts) == 2
 
 
+def test_a_judges_answer_has_a_length_limit(
+    client, released, judge, stub, capsys  # noqa: F811
+):
+    """Found with a real model: at temperature 0 a small one can repeat itself
+    without end, and would hold the judge's thread until the timeout."""
+    assert _cli("judges", "calibrate", "quality", judge, "--locale", "en") == 0
+    asked = [body for _, body in stub.calls if body["model"] == "stub-judge"]
+    assert len(asked) == 40
+    assert all(0 < body["max_tokens"] <= 400 for body in asked)
+
+
 def test_a_judge_is_checked_when_it_is_registered(client):  # noqa: F811
     bad = {**JUDGE, "prompt": 'Grade {output}: {"score": 1}'}
     refused = client.post(

@@ -65,6 +65,10 @@ ROUTES_SQL = (
     "SELECT DISTINCT route FROM llm_traces WHERE route IS NOT NULL AND created_at >= ?"
 )
 
+# A grade and a sentence. A small model at temperature 0 can repeat itself
+# without end; cut short, its answer is unreadable and counted as such.
+MAX_TOKENS = 400
+
 _JAPANESE = re.compile(r"[぀-ヿ㐀-鿿]")
 _REFUSAL = re.compile(
     r"\bI(?:'m| am) (?:sorry|unable)|\bI can(?:'t|not) (?:help|assist|answer|provide)"
@@ -121,6 +125,7 @@ def completer(name: str, endpoint: InvokeEndpoint, client: httpx.Client) -> Comp
                 "model": endpoint.model,
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": 0,
+                "max_tokens": MAX_TOKENS,
             },
             headers,
             endpoint.timeout_seconds,
