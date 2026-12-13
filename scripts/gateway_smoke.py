@@ -22,7 +22,7 @@ ROUTE = "support/summary"
 
 def main() -> int:
     work = Path(tempfile.mkdtemp(prefix="assay-gw-smoke-"))
-    os.environ.setdefault("ASSAY_ENV", "test")
+    os.environ["ASSAY_ENV"] = "test"
     os.environ["ASSAY_ENV_FILE"] = ""
     for name, sub in (
         ("DATA_DIR", "data"),
