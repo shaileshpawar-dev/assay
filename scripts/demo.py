@@ -289,14 +289,23 @@ def run_demo(tune: bool = True) -> int:
     else:
         note("The candidate was rejected, so production still runs the old model.")
         note("To exercise rollback we deploy it anyway. Forcing past the gate is")
-        note("allowed, but it is always written to the audit log.")
+        note("allowed only as a forced hallmark: signed, audited and flagged.")
+        from assay.release.decisions import HallmarkRequest, get_decision_service
+
+        hallmark = get_decision_service().force(
+            HallmarkRequest(kind="model", name=model_name, version=candidate_version),
+            actor="demo",
+            reason="demo: exercising the rollback path",
+        )
+        say(f"forced hallmark : {hallmark.id}")
         forced = manager.deploy(
             DeploymentRequest(
+                model_name=model_name,
                 model_version=candidate_version,
+                hallmark_id=hallmark.id,
                 strategy=DeploymentStrategy.BLUE_GREEN,
                 reason="demo: exercising the rollback path",
             ),
-            force=True,
             actor="demo",
         )
         say(

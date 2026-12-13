@@ -68,10 +68,14 @@ PUBLIC_PATHS = frozenset(
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 # Governance decisions need an approver; every other write needs an engineer.
-# Matched at the end of the path, so neither a leftover prefix nor a trailing
-# slash can make an approval look like an ordinary write.
+# Registering a policy is one: it sets the bar every later decision is held
+# to. Matched at the end of the path, so neither a leftover prefix nor a
+# trailing slash can make an approval look like an ordinary write.
 APPROVER_PATHS = (
     re.compile(r"/api/v1/models/[^/]+/versions/[^/]+/(approve|reject|stage)/?$"),
+    re.compile(r"/api/v1/hallmarks/[^/]+/(approve|reject|revoke)/?$"),
+    re.compile(r"/api/v1/policies/?$"),
+    re.compile(r"/api/v1/artifacts/policy/?$"),
 )
 
 

@@ -80,16 +80,24 @@ security: ## Static analysis and dependency audit
 # Tests
 # --------------------------------------------------------------------------- #
 .PHONY: test
-test: ## Unit + integration tests (fast)
-	$(PYTEST) tests/unit tests/integration -v
+test: ## Unit, property and integration tests (fast)
+	$(PYTEST) tests/unit tests/property tests/integration -v
 
 .PHONY: test-unit
 test-unit: ## Unit tests only
 	$(PYTEST) tests/unit -v
 
+.PHONY: test-property
+test-property: ## Property tests (Hypothesis): digests and canonical forms
+	$(PYTEST) tests/property -v
+
 .PHONY: test-integration
 test-integration: ## API integration tests
 	$(PYTEST) tests/integration -v
+
+.PHONY: test-bypass
+test-bypass: ## The bypass matrix: one named test per closed row (trains a model)
+	$(PYTEST) tests/bypass -v
 
 .PHONY: test-pipeline
 test-pipeline: ## End-to-end lifecycle tests (slow: trains real models)
@@ -101,7 +109,7 @@ test-all: ## Every test
 
 .PHONY: coverage
 coverage: ## Test suite with an HTML coverage report
-	$(PYTEST) tests/unit tests/integration --cov=assay --cov-report=html --cov-report=term-missing
+	$(PYTEST) tests/unit tests/property tests/integration --cov=assay --cov-report=html --cov-report=term-missing
 	@echo "report: htmlcov/index.html"
 
 # --------------------------------------------------------------------------- #
@@ -303,3 +311,7 @@ demo: ## Full lifecycle demo: data -> train -> deploy -> drift -> retrain -> rol
 .PHONY: demo-fast
 demo-fast: ## The demo without hyperparameter tuning
 	$(PY) scripts/demo.py --no-tune
+
+.PHONY: release-smoke
+release-smoke: ## After a demo: hallmarks, a prompt route, a canary and its revocation, via the stub upstream
+	$(PY) scripts/release_smoke.py

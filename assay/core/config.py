@@ -412,6 +412,118 @@ class SecurityConfig(BaseModel):
         return value
 
 
+class ReleaseConfig(BaseModel):
+    """Hallmarks and routes (Phase 2, docs/hallmarks.md)."""
+
+    # The key hallmarks are signed with: PKCS#8 PEM from a secret store
+    # (ASSAY_RELEASE__SIGNING_KEY), else this file -- relative to the state
+    # directory -- generated on first use. Never in YAML, never in git.
+    signing_key: SecretStr | None = None
+    signing_key_path: Path = Path("keys/hallmark-ed25519.pem")
+    # Public keys (base64, raw Ed25519) trusted besides those in the key
+    # directory: the old halves of keys rotated in a secret store.
+    trusted_public_keys: list[str] = Field(default_factory=list)
+    # How long a serving process trusts a hallmark check before repeating it.
+    cache_seconds: float = Field(default=2.0, ge=0, le=60)
+    # How often the job runner's heartbeat re-checks every valid hallmark's
+    # dependencies (docs/hallmarks.md, Staleness); 0 turns the sweep off.
+    sweep_seconds: float = Field(default=60.0, ge=0, le=86_400)
+
+    def key_path(self, state_dir: Path) -> Path:
+        path = Path(self.signing_key_path)
+        return path if path.is_absolute() else Path(state_dir) / path
+
+
+class InvokeEndpoint(BaseModel):
+    """An OpenAI-compatible chat-completions endpoint: Ollama, vLLM, LiteLLM."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    base_url: str = Field(pattern=r"^https?://[^\s/]+(/[^\s]*)?$")
+    model: str = Field(min_length=1, max_length=200)
+    # For an endpoint that needs one; set with ASSAY_INVOKE__ENDPOINTS, never in YAML.
+    api_key: SecretStr | None = None
+    # The longest a whole answer may take, streamed or not.
+    timeout_seconds: float = Field(default=60.0, gt=0, le=600)
+    # Ask for the answer as a stream, to time its first token (Phase 3,
+    # docs/gateway.md). Set false for an endpoint that cannot stream; its
+    # calls then record no time to first token. Not part of what a hallmark
+    # binds: it changes how an answer arrives, not which model gives it.
+    stream: bool = True
+    # Under the litellm adapter: the environment variable that holds this
+    # endpoint's key on the gateway's side. A deployment names the variable
+    # (os.environ/<name>); the key itself is never written into the gateway.
+    gateway_key_env: str | None = Field(
+        default=None, pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+    )
+
+
+class InvokeConfig(BaseModel):
+    """Where prompt routes send their calls (Phase 2, docs/hallmarks.md, Invoke).
+
+    Endpoints come only from configuration, never from a request, so the API
+    cannot be pointed at an arbitrary URL.
+    """
+
+    endpoints: dict[str, InvokeEndpoint] = Field(default_factory=dict)
+    # The endpoint each prompt route calls; a route not listed calls the default.
+    routes: dict[str, str] = Field(default_factory=dict)
+    default_endpoint: str | None = None
+
+    def endpoint_for(self, route: str) -> tuple[str, InvokeEndpoint] | None:
+        """The endpoint a route calls, by name, or None when none is configured."""
+        name = self.routes.get(route, self.default_endpoint)
+        if name is None or name not in self.endpoints:
+            return None
+        return name, self.endpoints[name]
+
+
+class LiteLLMConfig(BaseModel):
+    """The LiteLLM proxy the ``litellm`` adapter calls (docs/gateway.md, Under
+    LiteLLM). Both keys come from the environment, never from YAML:
+    ``ASSAY_GATEWAY__LITELLM__SERVICE_KEY`` and ``..._MASTER_KEY``.
+
+    A call's timeout and whether it streams are still the hallmark's
+    endpoint's (``invoke.endpoints``): the gateway carries the call to that
+    endpoint, whose limits do not change on the way.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    base_url: str = Field(
+        default="http://127.0.0.1:4000", pattern=r"^https?://[^\s/]+(/[^\s]*)?$"
+    )
+    # Assay's service key: a virtual key whose models are the access group.
+    # It is the only key Assay calls with.
+    service_key: SecretStr | None = None
+    # The master key, for admin calls only: deployments, keys and tags.
+    master_key: SecretStr | None = None
+    # The access group every governed deployment is in.
+    access_group: str = Field(default="assay-governed", min_length=1, max_length=100)
+    # The longest an admin call (deployments, keys, tags) may take.
+    admin_timeout_seconds: float = Field(default=30.0, gt=0, le=600)
+    # The content-filter guardrail rendered from the policy, as the proxy's
+    # config names it; each call names it. None: no guardrail is installed.
+    guardrail_name: str | None = Field(
+        default=None, min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_.-]+$"
+    )
+
+
+class GatewayConfig(BaseModel):
+    """What carries prompt routes' calls (Phase 3, docs/gateway.md, Adapters).
+
+    ``direct`` calls the endpoint in ``invoke.endpoints`` itself, as in Phase
+    2. ``litellm`` calls the LiteLLM proxy, to one deployment per hallmark.
+    Under both, Assay holds each call to the policy's budget and guardrails
+    at its own invoke boundary first.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    adapter: Literal["direct", "litellm"] = "direct"
+    litellm: LiteLLMConfig = Field(default_factory=LiteLLMConfig)
+
+
 class ServerConfig(BaseModel):
     host: str = "0.0.0.0"  # noqa: S104 - container binding, see docs/deployment.md
     port: int = 8000
@@ -491,6 +603,9 @@ class Settings(BaseSettings):
     aws: AWSConfig = Field(default_factory=AWSConfig)
     tracking: TrackingConfig = Field(default_factory=TrackingConfig)
     security: SecurityConfig = Field(default_factory=SecurityConfig)
+    release: ReleaseConfig = Field(default_factory=ReleaseConfig)
+    invoke: InvokeConfig = Field(default_factory=InvokeConfig)
+    gateway: GatewayConfig = Field(default_factory=GatewayConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
 
     # --- secrets: env-only, never persisted ------------------------------- #

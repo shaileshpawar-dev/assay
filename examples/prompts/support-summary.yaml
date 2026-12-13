@@ -1,0 +1,29 @@
+# A prompt version as an artifact (docs/artifacts.md). Register it with:
+#   assay artifacts register prompt support-summary examples/prompts/support-summary.yaml
+# Registering it again unchanged returns the same version; any edit is a new one.
+system: >-
+  You are a support triage assistant. Reply with JSON only.
+template: |-
+  Summarise the ticket below for the triage queue.
+  {% if customer_tier is defined %}Customer tier: {{ customer_tier }}
+  {% endif %}
+  Ticket:
+  {{ ticket_text }}
+variables:
+  type: object
+  properties:
+    ticket_text: {type: string, minLength: 1, maxLength: 4000}
+    customer_tier: {type: string, enum: [free, pro, enterprise]}
+  required: [ticket_text]
+  additionalProperties: false
+output_schema:
+  type: object
+  properties:
+    summary: {type: string, maxLength: 280}
+    priority: {type: string, enum: [p1, p2, p3]}
+  required: [summary, priority]
+  additionalProperties: false
+parameters:
+  temperature: 0
+  max_tokens: 200
+target_route: support/summary

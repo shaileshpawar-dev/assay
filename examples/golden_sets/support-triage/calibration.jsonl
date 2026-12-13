@@ -1,0 +1,5 @@
+{"id": "t-001", "language": "en", "input": {"ticket_text": "Checkout returns a 500 for every customer since the 09:00 deploy.", "customer_tier": "enterprise"}, "expected": {"priority": "p1"}}
+{"id": "t-002", "language": "en", "input": {"ticket_text": "The invoice PDF shows last month's address after I updated it.", "customer_tier": "pro"}, "expected": {"priority": "p2"}}
+{"id": "t-003", "language": "en", "input": {"ticket_text": "Could you add a dark theme to the dashboard?", "customer_tier": "free"}, "expected": {"priority": "p3"}}
+{"id": "t-004", "language": "ja", "input": {"ticket_text": "ログインすると全員がエラー画面になり、業務が止まっています。", "customer_tier": "enterprise"}, "expected": {"priority": "p1"}}
+{"id": "t-005", "language": "ja", "input": {"ticket_text": "CSVのエクスポートで日付の書式が地域設定と合いません。", "customer_tier": "pro"}, "expected": {"priority": "p2"}}

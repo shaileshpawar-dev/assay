@@ -189,20 +189,21 @@ def test_workflow_distinguishes_pending_manual_from_rejected(api_client):
     assert "AWAITING MANUAL APPROVAL" in body
 
 
-def test_deployability_follows_the_stage_rule_the_api_enforces(api_client):
+def test_deployability_follows_the_hallmark_rule_the_api_enforces(api_client):
     """The workflow must gate step 08 on the same condition the API does.
 
-    ``DeploymentManager`` accepts a version whose stage is deployable. Gating
-    the UI on the gate *decision* instead would both block a legitimate
-    Staging deployment and imply a restriction the platform does not have.
+    The API deploys a version under a valid hallmark: a production one for live
+    traffic, a staging one for a shadow only. A version's stage moves only when
+    such a hallmark is issued, so the workflow reads the hallmark's stage
+    through the version's stage -- every stage the API accepts must appear.
     """
-    from assay.deployment.manager import DEPLOYABLE_STAGES
+    from assay.deployment.governed import LIVE_STAGES, SHADOW_STAGES
 
     body = _console_source(api_client)
-    for stage in DEPLOYABLE_STAGES:
+    for stage in sorted({*LIVE_STAGES, *SHADOW_STAGES}):
         assert (
-            f'"{stage.value}"' in body
-        ), f"workflow does not treat {stage.value} as deployable"
+            f'"{stage.capitalize()}"' in body
+        ), f"workflow does not treat {stage} as deployable"
 
 
 def test_workflow_never_offers_a_gate_override(api_client):
@@ -212,7 +213,10 @@ def test_workflow_never_offers_a_gate_override(api_client):
     deployable stage only through the gate -- and the workflow's own scripts
     never send one. (Retraining does take ``force``, meaning "run even though
     the trigger would not fire"; that is not a gate override and is not used
-    here.)
+    here.) The only override is a forced hallmark, which only the CLI makes and
+    the API has no route for. The workflow may show that a hallmark was forced:
+    reading its ``forced`` attribute and the badge that says so are allowed,
+    and nothing else.
     """
     from assay.schemas.deployment import DeploymentRequest
 
@@ -224,4 +228,5 @@ def test_workflow_never_offers_a_gate_override(api_client):
     for path in ("project.js", "project-steps.js", "project-wire.js"):
         source = api_client.get(f"/static/js/pages/{path}")
         assert source.status_code == 200
-        assert "force" not in source.text, f"{path} sends a force flag"
+        sent = re.sub(r'\.forced\b|badge\("forced"', "", source.text)
+        assert "force" not in sent, f"{path} sends a force flag"

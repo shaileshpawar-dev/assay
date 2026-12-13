@@ -33,6 +33,10 @@ joblib>=1.3
 # --- experiment tracking and registry ---
 mlflow>=2.16
 
+# --- artifacts: prompt templates (sandboxed) and JSON Schema validation ---
+Jinja2>=3.1
+jsonschema>=4.23
+
 # --- observability ---
 prometheus-client>=0.20
 psutil>=5.9
@@ -41,6 +45,9 @@ psutil>=5.9
 httpx>=0.27
 requests>=2.32
 
+# --- hallmark signatures (Ed25519, docs/hallmarks.md) ---
+cryptography>=42
+
 # --- known advisories in the resolved tree (checked, not ignored) ---
 # `pip-audit -r requirements.txt` reports two. Neither is remediable here:
 #
@@ -48,6 +55,8 @@ requests>=2.32
 #     but mlflow 3.15.2 requires cryptography<50, so pinning the fix breaks
 #     the dependency graph. The advisory is a distinguishable-outcome oracle
 #     in the PKCS7 decryption helpers; nothing in this repository calls them.
+#     Hallmark signing (assay/core/signing.py) uses Ed25519 signatures and
+#     PKCS#8 key loading only, never PKCS7.
 #     Lift the floor as soon as mlflow relaxes its pin.
 #
 #   mlflow 3.15.2 -- CVE-2026-71211. No fixed version published. The flaw is

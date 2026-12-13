@@ -8,8 +8,10 @@ name: CI
 #   quality      format, lint, types
 #   security     dependency audit, static analysis, secret scan
 #   test         unit + integration (fast, every push)
+#   bypass       the bypass matrix: one named test per closed row, and the table check
 #   pipeline     end-to-end lifecycle + acceptance tests (slower; trains models)
 #   console      syntax-check every console script (there is no build step)
+#   pipeline-smoke  the documented commands end to end, release control included
 #   docker       build all three images and smoke-test the API image
 #   terraform    fmt + validate
 #
@@ -137,6 +139,9 @@ jobs:
       - name: Unit tests
         run: pytest tests/unit -v --cov=assay --cov-report=xml --cov-report=term-missing
 
+      - name: Property tests
+        run: pytest tests/property -v --cov=assay --cov-append --cov-report=xml
+
       - name: Integration tests
         run: pytest tests/integration -v --cov=assay --cov-append --cov-report=xml
 
@@ -147,6 +152,26 @@ jobs:
           name: coverage
           path: coverage.xml
           retention-days: 7
+
+  bypass:
+    name: Bypass matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Every closed row, and the table check (docs/hallmarks.md)
+        run: pytest tests/bypass -v
 
   pipeline:
     name: End-to-end pipeline tests
@@ -267,6 +292,14 @@ jobs:
             --prompt-version 1.1.0 --var ticket_text="I was billed twice"
           python -m assay.cli llm eval --dataset support_triage --compare 1.0.0 1.1.0
           python -m assay.cli llm cost
+
+      # Hallmarks, routes and invoke through the documented CLI: the model's
+      # hallmark verifies, a prompt gets its own and its route is promoted and
+      # called through the stub upstream (never a real model), an edited prompt
+      # runs as a 20% canary and is withdrawn by revoking its hallmark, the
+      # audit chain verifies and a staleness sweep changes nothing.
+      - name: Release control smoke (hallmarks, routes, a canary, invoke)
+        run: python scripts/release_smoke.py
 
       - name: Platform status
         run: python -m assay.cli status
@@ -407,7 +440,7 @@ jobs:
   ci-complete:
     name: CI complete
     runs-on: ubuntu-latest
-    needs: [quality, security, test, pipeline, pipeline-smoke, docker, terraform, compose]
+    needs: [quality, security, test, bypass, pipeline, pipeline-smoke, docker, terraform, compose]
     if: always()
     steps:
       - name: Fail if any required lane failed

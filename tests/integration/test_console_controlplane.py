@@ -307,3 +307,228 @@ def test_readiness_503_is_shown_as_a_state_not_a_transport_error(api_client):
     # real 500 or an HTML proxy page cannot be mistaken for an answer.
     assert "throwe;" in src, "getState swallows every error, not just the named ones"
     assert "errorState(" in src, "the generic error path is gone"
+
+
+# --------------------------------------------------------------------------- #
+# The artifact registry and the gate's policy
+# --------------------------------------------------------------------------- #
+def _page_source(body: str, page: str) -> str:
+    """One page object's source, from its registration to its closing brace."""
+    start = body.index(f"PAGES.{page} =")
+    return body[start : body.index("\n};", start)]
+
+
+def test_registry_view_lists_every_kind_from_the_artifacts_api(api_client):
+    """One view for every releasable thing, read from the API, with digests.
+
+    A model version registered before digests existed is shown as pending,
+    never hidden: hiding it would make the registry look complete when it is not.
+    """
+    body = _joined(api_client)
+    assert '["registry","Artifact Registry"' in body
+    page = _page_source(body, "registry")
+    assert '"/api/v1/artifacts"' in page
+    assert "digestCell(" in page
+    start = body.index("function digestCell(")
+    assert 'badge("pending"' in body[start : body.index("\n}", start)]
+
+    listing = api_client.get("/api/v1/artifacts")
+    assert listing.status_code == 200
+    assert {"kinds", "pending", "artifacts"} <= set(listing.json())
+
+
+def test_gates_page_reads_the_policy_the_gate_decides_under(api_client):
+    """The thresholds shown are the policy in force, not a second copy of them.
+
+    The page used to read the profile's approval block from /api/v1/config, so
+    a registered policy would have been in force while the page showed the
+    profile's numbers. Every decision also names the policy it was made under.
+    """
+    body = _joined(api_client)
+    page = _page_source(body, "gates")
+    assert '"/api/v1/policies"' in page
+    assert "/api/v1/config" not in page
+    assert "policyCell(d.policy)" in page
+
+    active = api_client.get("/api/v1/policies").json()["active"]
+    assert {"source", "name", "version", "digest", "thresholds"} <= set(active)
+
+
+def test_every_decision_table_column_can_be_filtered(api_client):
+    """The filter box matches only columns with a sort or text accessor.
+
+    The gate-decision table had none, so typing in its filter hid every row.
+    """
+    page = _page_source(_joined(api_client), "gates")
+    table = page[page.index('card("Gate decisions"') :]
+    columns = re.findall(r'\{ label:"[^"]+",([^\n]*)', table)
+    assert len(columns) == 8
+    for column in columns:
+        assert " sort:" in column or " text:" in column, column
+
+
+# --------------------------------------------------------------------------- #
+# Release control: hallmarks, routes and the audit chain (docs/hallmarks.md)
+# --------------------------------------------------------------------------- #
+def _function_source(body: str, signature: str) -> str:
+    start = body.index(signature)
+    return body[start : body.index("\n}", start)]
+
+
+def test_release_pages_read_hallmarks_and_routes_from_the_api(api_client):
+    """Both pages show what the API says, and act only through its endpoints."""
+    body = _joined(api_client)
+    assert "/static/js/pages/release.js" in api_client.get("/dashboard").text
+    assert "/api/v1/hallmarks?" in _page_source(body, "hallmarks")
+    detail = _function_source(body, "async function hallmarkDetail(")
+    assert "/verify`" in detail and "v.serves" in detail and "signed_body" in detail
+    actions = _function_source(body, "function wireHallmarkActions(")
+    for verb in ("approve", "reject", "revoke"):
+        assert f"/{verb}`" in actions, verb
+
+    assert '"/api/v1/routes"' in _page_source(body, "routes")
+    wire = _function_source(body, "function wireRouteActions(")
+    for path in ("/promote`", "/rollback`", "/api/v1/invoke/", "/api/v1/resolve/"):
+        assert path in wire, path
+
+    assert api_client.get("/api/v1/routes").json() == {"count": 0, "routes": []}
+    assert api_client.get("/api/v1/hallmarks").json() == {"count": 0, "hallmarks": []}
+
+
+def test_prompt_hallmarks_and_routes_show_their_usage(api_client):
+    """Cost per 1,000 calls, errors, invalid outputs, latency and TTFT per
+    hallmark, read from the usage endpoints over a window the page can change
+    (docs/gateway.md, Usage per hallmark)."""
+    body = _joined(api_client)
+    detail = _function_source(body, "async function hallmarkDetail(")
+    assert "/usage?window=${win}`" in detail and "usageKpis(" in detail
+    route = _function_source(body, "async function routeDetail(")
+    assert "/usage?window=${win}`" in route and "usageTable(" in route
+    shown = _function_source(body, "function usageKpis(") + _function_source(
+        body, "function usageTable("
+    )
+    for figure in (
+        "cost_per_1k_usd",
+        "error_rate",
+        "invalid_output_rate",
+        "latency_p95_ms",
+        "ttft_p95_ms",
+        "shadow_calls",
+    ):
+        assert figure in shown, figure
+    for page in ("hallmarks", "routes"):
+        assert "wireUsageWindow()" in _page_source(body, page), page
+
+
+def test_usage_shows_guardrails_and_the_routes_budget(api_client):
+    """Phase 3 (docs/gateway.md, Policy): blocked and masked calls are shown
+    apart from errors, a route shows its spend against the policy's budget, an
+    answer says what was masked, and the Gates page shows the gateway section."""
+    body = _joined(api_client)
+    shown = _function_source(body, "function usageKpis(") + _function_source(
+        body, "function usageTable("
+    )
+    for figure in ("blocked", "masked"):
+        assert figure in shown, figure
+    budget = _function_source(body, "function budgetNote(")
+    for field in ("spent_usd", "max_usd", "period", "resets_at", "exhausted"):
+        assert field in budget, field
+    assert "budgetNote(d.budget)" in _function_source(body, "async function routeDetail(")
+    assert "maskedNote(body.masked)" in _function_source(body, "function invokeResult(")
+    assert "gatewayNote(active.gateway)" in _function_source(body, "function gatePolicyCard(")
+
+    active = api_client.get("/api/v1/policies").json()["active"]
+    assert active["gateway"]["budget"] == {"max_usd": None, "period": "day"}
+    assert active["decision_digest"] == active["digest"]  # the profile's: no gateway section
+
+
+def test_prompt_routes_show_the_release_controller(api_client):
+    """Phase 3 (docs/gateway.md, The release controller): a prompt route shows
+    the canary running on it -- its step and share, the calls the step has had
+    against the calls a judgement needs, the SLOs it is held to -- and every
+    run before it, and starts or stops a canary only through the API."""
+    from assay.release import controller
+
+    body = _joined(api_client)
+    route = _function_source(body, "async function routeDetail(")
+    assert "/canaries?limit=10`" in route and "controllerCard(r, res.c)" in route
+    running = _function_source(body, "function canaryRunning(")
+    for field in (
+        "step_index",
+        "min_calls_per_step",
+        "step_ends_at",
+        "waits_until",
+        "baseline_id",
+    ):
+        assert field in running, field
+    steps = _function_source(body, "function canaryStepsTable(")
+    for figure in (
+        "calls",
+        "error_rate",
+        "invalid_output_rate",
+        "cost_per_1k_usd",
+        "latency_p95_ms",
+        "breaches",
+    ):
+        assert figure in steps, figure
+    slo = _function_source(body, "function sloNote(")
+    for rule in (
+        "max_error_rate",
+        "max_invalid_output_rate",
+        "max_cost_per_1k_usd",
+        "max_p95_latency_ms",
+        "min_calls_per_step",
+    ):
+        assert rule in slo, rule
+    wire = _function_source(body, "function wireRouteActions(")
+    assert "/canary`" in wire and "/canary/cancel`" in wire
+    # The card offers a run only where the controller would take one: it reads
+    # the route's split, as the controller does.
+    card = _function_source(body, "function controllerCard(")
+    assert "route.traffic" in card and "data-canary-start" in card
+
+    # Every status the controller writes, and every step outcome, has a colour.
+    start = body.index("const CANARY_TONE")
+    tones = body[start : body.index("};", body.index("const STEP_TONE"))]
+    statuses = (
+        controller.RUNNING,
+        controller.SETTLED,
+        controller.WITHDRAWN,
+        controller.INCONCLUSIVE,
+        controller.CANCELLED,
+        controller.INTERRUPTED,
+        controller.FAILED,
+    )
+    for name in (*statuses, "watching", "held", "broke", "too_few_calls", "stopped"):
+        assert f"{name}:" in tones, name
+
+
+def test_what_may_serve_is_read_from_hallmarks_not_the_registry_stage(api_client):
+    """The release guard reads hallmarks; the registry stage is a compatibility view.
+
+    Deciding deployability from the stage would offer a deploy the API refuses,
+    and hide one it allows.
+    """
+    src = _joined(api_client)
+    assert 'const deployable = stage === "Production"' not in src
+    assert '["Staging","Production"].includes(v.stage)' not in src
+    assert 'v.stage === "Production" && !serving' not in src
+    assert "model.hallmark" in _function_source(src, "function buildLifecycle(")
+    for step in ("async function stepApproval(", "async function stepDeploy("):
+        assert "versionHallmarks(" in _function_source(src, step), step
+    assert src.count("/api/v1/hallmarks?kind=model&status=valid") == 2  # the model pages
+
+
+def test_the_audit_page_shows_whether_the_chain_holds(api_client):
+    body = _joined(api_client)
+    assert '"/api/v1/audit/verify"' in _page_source(body, "audit")
+    report = api_client.get("/api/v1/audit/verify").json()
+    assert {
+        "ok",
+        "events",
+        "head_seq",
+        "head_hash",
+        "broken_seq",
+        "reason",
+        "unchained",
+    } <= set(report)

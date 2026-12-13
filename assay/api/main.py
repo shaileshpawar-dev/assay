@@ -19,17 +19,22 @@ from fastapi.responses import JSONResponse
 
 from assay.api.errors import error_body, register_exception_handlers
 from assay.api.routes import (
+    artifacts,
     automl,
     datasets,
     deployments,
     experiments,
+    hallmarks,
     health,
+    invoke,
     jobs,
     llm,
     models,
     monitoring,
+    policies,
     predictions,
     retraining,
+    routing,
     training,
 )
 from assay.api.security import AuthMiddlewareState
@@ -106,6 +111,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
 
     runner.stop()
+    from assay.release.invoke import set_invoke_service
+
+    set_invoke_service(None)  # closes the upstream connections
     if settings.monitoring.metrics_enabled:
         from assay.monitoring.resource_monitor import get_resource_monitor
 
@@ -341,6 +349,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(jobs.router)
     app.include_router(jobs.automation_router)
     app.include_router(llm.router)
+    app.include_router(artifacts.router)
+    app.include_router(policies.router)
+    app.include_router(hallmarks.router)
+    app.include_router(routing.router)
+    app.include_router(invoke.router)
 
     # The console is a handful of static assets rather than one giant inlined
     # file. Mounted read-only from inside the image; the auth middleware

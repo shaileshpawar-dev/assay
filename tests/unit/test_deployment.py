@@ -379,6 +379,36 @@ def test_rollback_to_an_explicit_version(store, registry, settings):
     assert result.rolled_back_to == 1
 
 
+def test_withdrawing_a_canary_keeps_what_came_before_the_serving_version(
+    store, registry, settings
+):
+    """Rolling back to the version already serving takes the canary's share away;
+    the version before it is still the one before it."""
+    for _ in range(3):
+        registry.register("m", "file:///x", metrics={"roc_auc": 0.9})
+    provider = StubProvider()
+    deployment = store.create(
+        endpoint_name="e",
+        provider="stub",
+        strategy=DeploymentStrategy.CANARY,
+        model_name="m",
+        candidate_version=3,
+        current_version=2,
+        previous_version=1,
+    )
+    store.update(deployment.id, state=DeploymentState.LIVE, traffic={"2": 80.0, "3": 20.0})
+
+    result = RollbackManager(provider, store, registry, settings).rollback("e", to_version=2)
+
+    assert provider.applied[-1]["traffic"] == {"2": 100.0}
+    after = store.get(result.deployment_id)
+    assert (after.current_version, after.previous_version, after.candidate_version) == (
+        2,
+        1,
+        None,
+    )
+
+
 def test_rollback_without_a_target_raises(store, registry, settings):
     registry.register("m", "file:///only", metrics={"roc_auc": 0.9})
     provider = StubProvider()

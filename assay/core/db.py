@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -27,7 +27,7 @@ from assay.core.logging import get_logger
 
 logger = get_logger(__name__)
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 8
 
 SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
@@ -379,6 +379,181 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
     "CREATE UNIQUE INDEX IF NOT EXISTS ix_jobs_idempotency ON jobs (idempotency_key) "
     "WHERE idempotency_key IS NOT NULL",
     "CREATE INDEX IF NOT EXISTS ix_job_logs ON job_logs (job_id, id)",
+    # Phase 5: a judge may gate only under a calibration that holds (I3).
+    """
+    CREATE TABLE IF NOT EXISTS judge_calibrations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        judge TEXT NOT NULL,
+        identity TEXT NOT NULL,
+        locale TEXT NOT NULL,
+        report TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_judge_cal ON judge_calibrations (judge, locale, id)",
+)
+
+# Statements added from Phase 1 on. They must run unchanged on Postgres
+# (Phase 8): standard types, no AUTOINCREMENT, no SQLite-only syntax or
+# functions. tests/unit/test_dialect.py holds every statement here to that rule.
+PORTABLE_SCHEMA_STATEMENTS: tuple[str, ...] = (
+    # ---------------- artifacts (v3) --------------------------------------- #
+    # Immutable: rows are inserted and read, never updated or deleted, so a
+    # (kind, name, version) can never come to mean other content. ``content``
+    # holds the exact canonical JSON the digest covers -- TEXT rather than a
+    # JSON column type, which may reorder keys or reformat numbers.
+    """
+    CREATE TABLE IF NOT EXISTS artifacts (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        digest TEXT NOT NULL,
+        content TEXT NOT NULL,
+        metadata TEXT NOT NULL DEFAULT '{}',
+        storage_uri TEXT,
+        parents TEXT NOT NULL DEFAULT '[]',
+        author TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (kind, name, version)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_artifacts_digest ON artifacts (digest)",
+    # ---------------- hallmarks (v5, docs/hallmarks.md) -------------------- #
+    # One row per hallmark request, whatever the outcome. ``body`` holds the
+    # exact canonical JSON a valid hallmark's signature covers (a draft until
+    # then); the columns beside it index what the body says, and verification
+    # checks that they still agree. Only ``status`` and the fields describing
+    # a status move ever change after the body is signed.
+    """
+    CREATE TABLE IF NOT EXISTS hallmarks (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL,
+        artifact_kind TEXT NOT NULL,
+        artifact_name TEXT NOT NULL,
+        artifact_version INTEGER NOT NULL,
+        artifact_digest TEXT NOT NULL,
+        route TEXT NOT NULL,
+        stage TEXT NOT NULL,
+        policy_digest TEXT NOT NULL,
+        decision TEXT,
+        body TEXT NOT NULL,
+        signature TEXT,
+        key_id TEXT,
+        requested_by TEXT,
+        approved_by TEXT,
+        status_reason TEXT,
+        superseded_by TEXT,
+        created_at TEXT NOT NULL,
+        decided_at TEXT,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_hallmarks_route ON hallmarks (route, status)",
+    """
+    CREATE INDEX IF NOT EXISTS ix_hallmarks_artifact
+        ON hallmarks (artifact_kind, artifact_name, artifact_version)
+    """,
+    # What each valid hallmark was decided on, by name: a registration looks
+    # up the hallmarks that depend on the name it just wrote.
+    """
+    CREATE TABLE IF NOT EXISTS hallmark_dependencies (
+        hallmark_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        version INTEGER,
+        digest TEXT,
+        binding TEXT NOT NULL,
+        detail TEXT NOT NULL DEFAULT '{}',
+        PRIMARY KEY (hallmark_id, kind, name)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_hallmark_dependencies_name ON hallmark_dependencies (kind, name)",
+    # ---------------- routes (v5, docs/hallmarks.md) ----------------------- #
+    # The names callers use. A route points at hallmarks, never at artifacts:
+    # ``traffic`` maps hallmark ids to weights summing to 100, ``shadow`` lists
+    # the hallmarks scored on mirrored requests, and ``revision`` goes up on
+    # every change.
+    """
+    CREATE TABLE IF NOT EXISTS routes (
+        name TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        current_hallmark TEXT,
+        previous_hallmark TEXT,
+        traffic TEXT NOT NULL DEFAULT '{}',
+        shadow TEXT NOT NULL DEFAULT '[]',
+        revision INTEGER NOT NULL,
+        updated_by TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    # Every revision of every route, exactly as it was written.
+    """
+    CREATE TABLE IF NOT EXISTS route_history (
+        route TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        action TEXT NOT NULL,
+        hallmark_id TEXT,
+        current_hallmark TEXT,
+        previous_hallmark TEXT,
+        traffic TEXT NOT NULL,
+        shadow TEXT NOT NULL,
+        actor TEXT,
+        reason TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (route, revision)
+    )
+    """,
+    # ---------------- prompt evaluations (docs/evaluation.md) -------------- #
+    # Both versions' answers to a golden set's eval items. ``id`` is the
+    # digest of ``content``; the digests beside it are what it is found by.
+    """
+    CREATE TABLE IF NOT EXISTS prompt_evaluations (
+        id TEXT PRIMARY KEY,
+        candidate TEXT NOT NULL,
+        incumbent TEXT NOT NULL,
+        golden_set TEXT NOT NULL,
+        endpoint TEXT NOT NULL,
+        model TEXT NOT NULL,
+        content TEXT NOT NULL,
+        requested_by TEXT,
+        created_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_prompt_evaluations ON prompt_evaluations "
+    "(candidate, incumbent, golden_set)",
+    # ---------------- canary runs (v8, docs/gateway.md) -------------------- #
+    # The release controller's runs: a prompt canary stepped through shares
+    # of its route's traffic. ``revision`` is the route revision the run last
+    # wrote, ``results`` each step as it was judged. One run per route may be
+    # running: the partial unique index is the lock.
+    """
+    CREATE TABLE IF NOT EXISTS canary_runs (
+        id TEXT PRIMARY KEY,
+        route TEXT NOT NULL,
+        hallmark_id TEXT NOT NULL,
+        baseline_id TEXT NOT NULL,
+        steps TEXT NOT NULL,
+        step_seconds INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        step_index INTEGER NOT NULL,
+        step_started_at TEXT,
+        revision INTEGER NOT NULL,
+        results TEXT NOT NULL DEFAULT '[]',
+        outcome TEXT,
+        reason TEXT,
+        requested_by TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        finished_at TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_canary_runs_route ON canary_runs (route, created_at)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_canary_runs_running ON canary_runs (route) "
+    "WHERE status = 'running'",
 )
 
 
@@ -394,6 +569,39 @@ COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("automl_runs", "positive_label", "TEXT"),
     ("training_runs", "target_column", "TEXT"),
     ("training_runs", "positive_label", "TEXT"),
+    # v4: the policy each gate decision was made under (name, version, digest).
+    ("gate_decisions", "policy", "TEXT"),
+    # v5: the audit hash chain (docs/hallmarks.md): each event's place in the
+    # chain, the hash it follows, its own hash, and -- for release-control
+    # events -- the state before and after and the hallmark involved.
+    ("audit_log", "seq", "INTEGER"),
+    ("audit_log", "prev_hash", "TEXT"),
+    ("audit_log", "hash", "TEXT"),
+    ("audit_log", "state_before", "TEXT"),
+    ("audit_log", "state_after", "TEXT"),
+    ("audit_log", "hallmark_id", "TEXT"),
+    # v6: what usage per hallmark is read from (docs/gateway.md): the
+    # hallmark, route and variant each LLM call served under, whether its
+    # output held to the prompt's schema, and the time to its first token.
+    ("llm_traces", "hallmark_id", "TEXT"),
+    ("llm_traces", "route", "TEXT"),
+    ("llm_traces", "variant", "TEXT"),
+    ("llm_traces", "output_valid", "INTEGER"),
+    ("llm_traces", "ttft_ms", "REAL"),
+    # v7: what the policy's guardrails did to the call (docs/gateway.md):
+    # ``masked:<pattern>,...`` or ``blocked:<pattern>``; NULL when nothing.
+    ("llm_traces", "guardrail", "TEXT"),
+)
+
+# Statements that need the migrated columns, run after them. Dialect-neutral,
+# like PORTABLE_SCHEMA_STATEMENTS.
+POST_MIGRATION_STATEMENTS: tuple[str, ...] = (
+    # One event per place in the chain: two writers can never fork it.
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_audit_log_seq ON audit_log (seq)",
+    # Usage per hallmark reads one hallmark's calls over a window, and a
+    # route's usage finds every hallmark that served on it in the window.
+    "CREATE INDEX IF NOT EXISTS ix_llm_traces_hallmark ON llm_traces (hallmark_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_llm_traces_route ON llm_traces (route, created_at)",
 )
 
 
@@ -430,25 +638,46 @@ class Database:
     def _initialise(self) -> None:
         with self._write_lock:
             conn = self.connection
-            for statement in SCHEMA_STATEMENTS:
+            for statement in (*SCHEMA_STATEMENTS, *PORTABLE_SCHEMA_STATEMENTS):
                 conn.execute(statement)
-            self._migrate_columns(conn)
+            added = self._migrate_columns(conn)
+            if ("llm_traces", "hallmark_id") in added:
+                # Traces written before v6 carry these only in their metadata.
+                from assay.llmops.token_tracking import backfill_trace_columns
+
+                filled = backfill_trace_columns(conn)
+                if filled:
+                    logger.info("database.traces_backfilled", extra={"traces": filled})
+            for statement in POST_MIGRATION_STATEMENTS:
+                conn.execute(statement)
             conn.execute(
                 "INSERT INTO schema_meta (key, value) VALUES ('schema_version', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (str(SCHEMA_VERSION),),
             )
+            # Audit events written before the chain existed join it once, in
+            # the order they were written (imported here: the chain module
+            # hashes with assay.core.digest, which must not import this one).
+            from assay.core.audit_chain import chain_unchained
+
+            chained = chain_unchained(conn)
+            if chained:
+                logger.info("database.audit_events_chained", extra={"events": chained})
         logger.debug(
             "database.ready", extra={"db_path": str(self.path), "schema": SCHEMA_VERSION}
         )
 
     @staticmethod
-    def _migrate_columns(conn: sqlite3.Connection) -> None:
+    def _migrate_columns(conn: sqlite3.Connection) -> set[tuple[str, str]]:
+        """Add every column the table lacks; returns the ones it added."""
+        added: set[tuple[str, str]] = set()
         for table, column, ddl in COLUMN_MIGRATIONS:
             existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
             if column not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
                 logger.info("database.column_added", extra={"table": table, "column": column})
+                added.add((table, column))
+        return added
 
     # -- operations --------------------------------------------------------- #
     def execute(self, sql: str, params: Sequence[Any] = ()) -> sqlite3.Cursor:
@@ -474,22 +703,56 @@ class Database:
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
+        """One write transaction, holding the database's write lock.
+
+        Re-entrant: inside a transaction this thread already holds, it joins
+        that one, so a change and the audit event recording it commit or roll
+        back together. Callbacks registered with :func:`on_commit` run once
+        the outermost transaction commits, and are dropped if it rolls back.
+        """
         with self._write_lock:
             conn = self.connection
+            if conn.in_transaction:
+                yield conn
+                return
             conn.execute("BEGIN IMMEDIATE")
+            _AFTER_COMMIT.callbacks = []
             try:
                 yield conn
-            except Exception:
+            except BaseException:
+                _AFTER_COMMIT.callbacks = None
                 conn.execute("ROLLBACK")
                 raise
-            else:
-                conn.execute("COMMIT")
+            conn.execute("COMMIT")
+            callbacks, _AFTER_COMMIT.callbacks = _AFTER_COMMIT.callbacks or [], None
+        for callback in callbacks:
+            try:
+                callback()
+            except Exception as exc:  # a callback must not undo a commit
+                logger.error("database.after_commit_failed", extra={"error": str(exc)})
 
     def close(self) -> None:
         conn = getattr(self._local, "conn", None)
         if conn is not None:
             conn.close()
             self._local.conn = None
+
+
+# Work to do once this thread's outermost transaction commits.
+_AFTER_COMMIT = threading.local()
+
+
+def on_commit(callback: Callable[[], None]) -> None:
+    """Run ``callback`` after this thread's open transaction commits.
+
+    Outside a transaction it runs at once. Used for side effects that must not
+    happen for a change that rolls back, such as logging an audit event.
+    """
+    callbacks = getattr(_AFTER_COMMIT, "callbacks", None)
+    if callbacks is None:
+        callback()
+    else:
+        callbacks.append(callback)
 
 
 # --------------------------------------------------------------------------- #

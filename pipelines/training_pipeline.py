@@ -43,6 +43,7 @@ def run(
     report_path: str | None = None,
     model_name: str | None = None,
     settings: Settings | None = None,
+    requested_by: str | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Train, and optionally gate, one model version.
 
@@ -62,6 +63,7 @@ def run(
                 tune=tune,
             ),
             settings=settings,
+            created_by=requested_by,
         )
     except DataValidationError as exc:
         logger.error(

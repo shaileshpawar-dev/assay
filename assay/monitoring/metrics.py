@@ -247,6 +247,13 @@ class PlatformMetrics:
             buckets=(0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30, 60),
             registry=self.registry,
         )
+        self.llm_ttft = Histogram(
+            f"{ns}_llm_time_to_first_token_seconds",
+            "Time to the first streamed token of an LLM call",
+            ["provider", "model"],
+            buckets=(0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30),
+            registry=self.registry,
+        )
         self.llm_eval_score = Gauge(
             f"{ns}_llm_evaluation_score",
             "LLM evaluation scores",
@@ -469,6 +476,7 @@ def record_llm_call(
     cost_usd: float,
     latency_seconds: float,
     outcome: str = "success",
+    ttft_seconds: float | None = None,
 ) -> None:
     metrics = get_metrics()
     metrics.llm_requests_total.labels(
@@ -487,6 +495,8 @@ def record_llm_call(
     if cost_usd > 0:
         metrics.llm_cost_usd_total.labels(provider=provider, model=model).inc(cost_usd)
     metrics.llm_latency.labels(provider=provider, model=model).observe(latency_seconds)
+    if ttft_seconds is not None:  # only a streamed answer has a first token to time
+        metrics.llm_ttft.labels(provider=provider, model=model).observe(ttft_seconds)
 
 
 def record_alert(severity: str, category: str) -> None:

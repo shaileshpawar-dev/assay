@@ -9,7 +9,7 @@
  *   #/jobs/job-123    one job: its log as it is written, cancel, retry
  */
 
-const JOB_KINDS = ["training","automl","retraining","deployment","drift_scan"];
+const JOB_KINDS = ["training","automl","retraining","deployment","drift_scan","prompt_evaluation"];
 
 function jobResourceLink(job){
   const id = job.resource_id;

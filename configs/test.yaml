@@ -71,3 +71,13 @@ jobs:
 # Tests trigger automation explicitly, never on a timer.
 automation:
   enabled: false
+
+# Prompt routes call this endpoint. Nothing listens there unless a test starts
+# a stub OpenAI-compatible server on it.
+invoke:
+  endpoints:
+    stub:
+      base_url: http://127.0.0.1:18089/v1
+      model: stub-model
+      timeout_seconds: 5
+  default_endpoint: stub

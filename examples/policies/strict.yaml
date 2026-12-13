@@ -1,0 +1,41 @@
+# A policy as an artifact (docs/artifacts.md): the production profile's bar,
+# written out. Register it with:
+#   assay artifacts register policy strict examples/policies/strict.yaml
+# or POST it as YAML to /api/v1/policies (approver role).
+#
+# Every release decision is made under the newest version of the policy named
+# "default" -- registering this one as "strict" gates nothing until policies
+# per route arrive. To change the gate, start from the policy in force now:
+#   assay policies show > default.yaml
+# edit it, and register it as "default". Omitted fields take their defaults,
+# and the record holds every field, so the digest says exactly what was meant.
+
+# The absolute bar: every candidate must clear each of these.
+thresholds:
+  min_f1: 0.65
+  min_roc_auc: 0.75
+  min_precision: 0.55            # 0 skips the check
+  min_recall: 0.55               # 0 skips the check
+  max_inference_latency_ms: 150
+  max_drift_score: 0.20
+
+# The relative bar: a candidate must beat production by this margin.
+comparison:
+  metric: roc_auc                # higher is better: roc_auc, pr_auc, f1, precision, recall, accuracy
+  min_improvement: 0.01
+
+# Whether the gate runs, and what it needs besides metrics.
+approval:
+  gate_enabled: true
+  require_clean_validation: true
+  require_manual_approval: true  # every promotion waits for POST .../approve
+
+# What a hallmark issued under this policy does later (docs/hallmarks.md).
+release:
+  on_stale: fallback             # or refuse: what a route does when its hallmark goes stale
+  max_age_days: 90               # a hallmark lapses 90 days after issue; null: never
+
+# What a prompt hallmark needs besides its structural checks.
+prompts:
+  require_golden_set: true
+  require_output_schema: true

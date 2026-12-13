@@ -5,10 +5,12 @@ model: its versions, its input contract (signature), its gate decisions, its
 approvals, and its prediction endpoint.
 
 Promotion into Staging or Production goes through exactly two doors: the
-automated gate at the end of a training run, and ``/approve``, which re-runs
-that gate and records who signed off. The raw stage endpoint can archive or
-demote, but it cannot promote -- otherwise a version the gate rejected could be
-walked into service one legal hop at a time.
+decision service at the end of a training run, and ``/approve``, which asks it
+for the hallmark and records who signed off. Stages are the compatibility view
+of hallmarks (docs/hallmarks.md): the raw stage endpoint can archive or demote,
+but moving a version up directly is refused with ``alias_direct_move`` --
+otherwise a version the gate rejected could be walked into the registry's
+Production stage one legal hop at a time.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ import shutil
 import uuid
 from typing import Any, Literal
 
-from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi import APIRouter, Body, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from starlette.datastructures import UploadFile
 
@@ -25,10 +27,19 @@ from assay.api.security import request_actor
 from assay.api.serving import get_prediction_service
 from assay.core.audit import audit
 from assay.core.config import get_settings
-from assay.core.exceptions import AssayError, PredictionError
+from assay.core.exceptions import (
+    AliasDirectMoveError,
+    AssayError,
+    HallmarkRefusedError,
+    PredictionError,
+)
 from assay.core.logging import get_logger, new_request_id
+from assay.policy.active import active_policy
+from assay.registry.artifacts import record_model_version
 from assay.registry.context import endpoint_for, is_reference_model, signature_of
 from assay.registry.factory import get_registry
+from assay.release.decisions import Facts, HallmarkRequest, get_decision_service
+from assay.release.hallmarks import Hallmark, HallmarkStatus, Stage, get_hallmark_store
 from assay.schemas.common import ApprovalDecision, ModelStage, ModelStatus
 from assay.schemas.model import ModelVersion, StageTransition
 from assay.schemas.prediction import (
@@ -292,40 +303,72 @@ def predict_batch(
 # --------------------------------------------------------------------------- #
 @router.post("/{name}/versions/{version}/approve", summary="Approve a version for promotion")
 def approve(
-    name: str, version: int, payload: ApproveRequest, request: Request
+    name: str, version: int, payload: ApproveRequest, request: Request, response: Response
 ) -> dict[str, Any]:
-    """Human sign-off, bounded by the automated gate.
+    """Human sign-off, bounded by the automated gate, recorded as a hallmark.
 
-    The gate is re-run on the version's recorded metrics under the thresholds
-    in force *now*. Approval is refused when any automated check fails, and --
-    for Production -- when the version does not beat the current production
-    model by the configured margin. What a human adds is the decision, not an
-    override.
+    Asks the decision service for the hallmark of the target stage on the
+    model's route -- or approves the pending one. The gate re-runs on the
+    version's recorded metrics under the policy in force *now*, and for
+    Production the version must beat the live one on held-out rows neither
+    trained on. What a human adds is the decision, not an override.
+
+    Where the policy needs a person, the approver must be identified (an API
+    key) and may not be the version's author (I5); otherwise the hallmark is
+    left pending (202) for an approver who is. Once it is valid the stage
+    moves to match.
     """
     actor = request_actor(request)
+    principal = getattr(request.state, "principal", None)
+    identified = bool(principal is not None and principal.authenticated)
     settings = get_settings()
     registry = get_registry()
     candidate = registry.get(name, version)
     target = ModelStage(payload.target_stage)
+    stage: Stage = "production" if target == ModelStage.PRODUCTION else "staging"
+    endpoint = endpoint_for(name, settings)
     if candidate.stage == ModelStage.ARCHIVED:
         raise GateRefusedError(
             f"{name} v{version} is archived; restore it to Development first", model=name
         )
-    if candidate.stage == target:
+    if candidate.stage == target and _hallmark(name, version, endpoint, stage, "valid"):
         raise GateRefusedError(f"{name} v{version} is already in {target.value}", model=name)
 
+    service = get_decision_service()
+    # One policy for both bars, resolved once: the one in force now. The
+    # comparison is handed to the decision service, which runs it only once.
+    policy = active_policy(settings)
     approval = evaluate_approval(
-        candidate.metrics, name, version, validation_passed=True, settings=settings
+        candidate.metrics,
+        name,
+        version,
+        validation_passed=True,
+        settings=settings,
+        policy=policy,
     )
-    comparison = compare_on_shared_holdout(candidate, registry.get_production(name), settings)
-    failed = [c.name for c in approval.failed_checks]
-    refusal: str | None = None
-    if failed:
-        refusal = f"automated gate checks fail: {', '.join(failed)}"
-    elif target == ModelStage.PRODUCTION and not comparison.candidate_is_better:
-        refusal = comparison.reason
-
-    if refusal:
+    comparison = compare_on_shared_holdout(
+        candidate, service.incumbent(name, endpoint), settings, policy=policy
+    )
+    facts = Facts(comparison=comparison)
+    comment = payload.comment or None
+    pending = _hallmark(name, version, endpoint, stage, "pending")
+    try:
+        if pending is not None:
+            hallmark = service.approve(
+                pending.id, approver=actor, identified=identified, comment=comment, facts=facts
+            )
+        else:
+            hallmark = service.request(
+                HallmarkRequest(kind="model", name=name, version=version, stage=stage),
+                actor=actor,
+                facts=facts,
+            )
+            if hallmark.status is HallmarkStatus.PENDING and identified:
+                hallmark = service.approve(
+                    hallmark.id, approver=actor, identified=True, comment=comment, facts=facts
+                )
+    except HallmarkRefusedError as exc:
+        refusal = exc.message
         get_gate_decisions().record(
             model_name=name,
             model_version=version,
@@ -334,30 +377,50 @@ def approve(
             reason=f"approval refused: {refusal}",
             approval=approval,
             comparison=comparison,
-            thresholds=settings.approval.model_dump(mode="json"),
             target_stage=target.value,
             final_stage=candidate.stage.value,
             actor=actor,
-            comment=payload.comment or None,
+            comment=comment,
         )
         audit("model.approve", "model", f"{name}:{version}", outcome="denied", reason=refusal)
-        raise GateRefusedError(f"cannot approve {name} v{version}: {refusal}", model=name)
+        raise GateRefusedError(
+            f"cannot approve {name} v{version}: {refusal}",
+            model=name,
+            hallmark=exc.details.get("hallmark"),
+            failed_checks=exc.details.get("failed_checks"),
+        ) from exc
+
+    if hallmark.status is HallmarkStatus.PENDING:
+        response.status_code = 202
+        audit(
+            "model.approve",
+            "model",
+            f"{name}:{version}",
+            target_stage=target.value,
+            hallmark_id=hallmark.id,
+            pending=True,
+        )
+        return {
+            "model_version": candidate.model_dump(mode="json"),
+            "decision": None,
+            "hallmark": hallmark.view(),
+            "detail": (
+                f"hallmark {hallmark.id} waits for an identified approver who is not the "
+                f"version's author: POST /api/v1/hallmarks/{hallmark.id}/approve"
+            ),
+        }
 
     signed = approval.model_copy(
         update={
             "decision": ApprovalDecision.APPROVED,
             "reason": f"approved by {actor}"
-            + (f": {payload.comment}" if payload.comment else ""),
+            + (f": {payload.comment}" if payload.comment else "")
+            + f" (hallmark {hallmark.id})",
         }
     )
+    # The hallmark decided; the stage is its compatibility view.
     updated = promote_if_eligible(
-        name,
-        version,
-        signed,
-        comparison if target == ModelStage.PRODUCTION else None,
-        registry,
-        target_stage=target,
-        actor=actor,
+        name, version, signed, None, registry, target_stage=target, actor=actor
     )
     record = get_gate_decisions().record(
         model_name=name,
@@ -367,11 +430,10 @@ def approve(
         reason=signed.reason,
         approval=approval,
         comparison=comparison,
-        thresholds=settings.approval.model_dump(mode="json"),
         target_stage=target.value,
         final_stage=updated.stage.value,
         actor=actor,
-        comment=payload.comment or None,
+        comment=comment,
     )
     audit(
         "model.approve",
@@ -379,8 +441,27 @@ def approve(
         f"{name}:{version}",
         target_stage=target.value,
         final_stage=updated.stage.value,
+        hallmark_id=hallmark.id,
     )
-    return {"model_version": updated.model_dump(mode="json"), "decision": record}
+    return {
+        "model_version": updated.model_dump(mode="json"),
+        "decision": record,
+        "hallmark": hallmark.view(),
+    }
+
+
+def _hallmark(name: str, version: int, route: str, stage: str, status: str) -> Hallmark | None:
+    """The newest hallmark of a model version on its route, in one stage and status."""
+    found = get_hallmark_store().recent(
+        limit=1,
+        route=route,
+        status=status,
+        kind="model",
+        name=name,
+        version=version,
+        stage=stage,
+    )
+    return found[0] if found else None
 
 
 @router.post("/{name}/versions/{version}/reject", summary="Reject a version")
@@ -432,10 +513,13 @@ def transition(
 ) -> ModelVersion:
     """Move a version through the stage machine -- in every direction but up.
 
-    Promotion into Staging or Production is refused here and must go through
-    ``/approve``, which runs the gate. Everything else (archive, demote,
-    restore, Development -> Validation) is allowed, and illegal moves are still
-    rejected by the stage machine with the list of legal targets.
+    Stages follow hallmarks. Moving a version up into Staging or Production is
+    refused with ``alias_direct_move`` (B01): it goes through ``/approve``,
+    which asks for the hallmark, and the stage follows. Everything else
+    (archive, demote, restore, Development -> Validation) is allowed, and
+    illegal moves are still rejected by the stage machine with the list of
+    legal targets. Nothing serves by stage, so a stage moved outside Assay
+    changes nothing either.
     """
     registry = get_registry()
     current = registry.get(name, version)
@@ -443,9 +527,10 @@ def transition(
         current.stage == ModelStage.PRODUCTION and stage == ModelStage.STAGING
     )
     if promoting:
-        raise GateRefusedError(
-            f"promotion to {stage.value} goes through the approval gate: POST "
-            f"/api/v1/models/{name}/versions/{version}/approve",
+        raise AliasDirectMoveError(
+            f"a stage is not moved up directly: {name} v{version} reaches {stage.value} "
+            "through its hallmark, and the stage follows. Ask the approval gate for it: "
+            f"POST /api/v1/models/{name}/versions/{version}/approve",
             model=name,
             requested_stage=stage.value,
         )
@@ -468,20 +553,23 @@ def evaluate_gate(name: str, version: int) -> dict[str, Any]:
     registry = get_registry()
     model_version = registry.get(name, version)
     settings = get_settings()
+    policy = active_policy(settings)
     result = evaluate_approval(
         model_version.metrics,
         name,
         version,
         validation_passed=True,
         settings=settings,
+        policy=policy,
     )
     comparison = compare_on_shared_holdout(
-        model_version, registry.get_production(name), settings
+        model_version, registry.get_production(name), settings, policy=policy
     )
     return {
         "approval": result.model_dump(mode="json"),
         "comparison": comparison.model_dump(mode="json"),
-        "thresholds": settings.approval.model_dump(mode="json"),
+        "thresholds": policy.thresholds(),
+        "policy": policy.reference.model_dump(mode="json"),
         "report": result.render_text(),
     }
 
@@ -726,4 +814,5 @@ async def upload_model(name: str, request: Request) -> ModelVersion:
         cleanup()
         raise HTTPException(500, f"Failed to register uploaded model: {e}") from e
 
+    record_model_version(version, temp_path)
     return version

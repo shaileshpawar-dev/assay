@@ -25,10 +25,11 @@ def _module_env():
 
 @pytest.fixture
 def deployed_client(api_client, registry, settings, valid_frame, tmp_path):
-    """An API client with a trained, promoted and deployed model behind it."""
+    """An API client with a trained, hallmarked and deployed model behind it."""
     from assay.data.versioning import DatasetRegistry
     from assay.deployment.manager import DeploymentManager
-    from assay.schemas.common import DeploymentStrategy, ModelStage
+    from assay.release.decisions import HallmarkRequest, get_decision_service
+    from assay.schemas.common import DeploymentStrategy
     from assay.schemas.deployment import DeploymentRequest
     from assay.schemas.model import TrainingRequest
     from assay.training.train import train_model
@@ -46,10 +47,16 @@ def deployed_client(api_client, registry, settings, valid_frame, tmp_path):
         result = train_model(
             TrainingRequest(dataset_version=record.version, tune=False), registry=registry
         )
-        for stage in (ModelStage.VALIDATION, ModelStage.STAGING, ModelStage.PRODUCTION):
-            registry.transition_stage(
-                settings.tracking.registered_model_name, result.registered_version, stage
-            )
+        # Only a production hallmark takes live traffic; deploying moves the stage.
+        get_decision_service().request(
+            HallmarkRequest(
+                kind="model",
+                name=settings.tracking.registered_model_name,
+                version=result.registered_version,
+                stage="production",
+            ),
+            actor="test",
+        )
         DeploymentManager(registry=registry, settings=settings).deploy(
             DeploymentRequest(
                 model_version=result.registered_version,
@@ -258,11 +265,11 @@ def test_production_endpoint_reports_the_rollback_target(deployed_client, settin
 def test_promotion_cannot_bypass_the_gate_through_the_stage_endpoint(
     deployed_client, settings, registry
 ):
-    """The raw stage endpoint must not promote -- legal hop or not.
+    """The raw stage endpoint must not promote -- legal hop or not (B01).
 
     Before, it enforced only adjacency, so a version the gate rejected could be
-    walked Development -> Validation -> Staging and then deployed. Promotion now
-    goes through /approve, which runs the gate.
+    walked Development -> Validation -> Staging and then deployed. Promotion
+    goes through /approve, which asks for a hallmark; the stage follows it.
     """
     client, _ = deployed_client
     name = settings.tracking.registered_model_name
@@ -273,8 +280,9 @@ def test_promotion_cannot_bypass_the_gate_through_the_stage_endpoint(
             json={"stage": stage, "reason": "skip the queue"},
         )
         assert response.status_code == 409
-        assert response.json()["error"]["code"] == "gate_refused"
+        assert response.json()["error"]["code"] == "alias_direct_move"
         assert "/approve" in response.json()["error"]["message"]
+    assert registry.get(name, version.version).stage.value == "Development"
 
 
 def test_illegal_stage_transition_is_rejected(deployed_client, settings, registry):
@@ -353,18 +361,27 @@ def test_the_deploy_api_has_no_gate_override(deployed_client, settings, registry
 def test_a_staging_version_can_be_shadowed_but_never_take_live_traffic(
     deployed_client, settings, registry
 ):
-    """Approval into Staging skips the comparison with the live version.
+    """A staging hallmark skips the comparison with the live version (I6).
 
-    If a Staging version could take traffic, a successful rollout would walk it
-    into Production without ever being compared with the model it replaced --
-    a back door around the Production gate. It may only be shadowed.
+    If it could carry traffic, a successful rollout would walk its version into
+    Production without ever being compared with the model it replaced -- a back
+    door around the production hallmark. It may only be shadowed.
     """
+    from assay.core.storage import resolve_uri_to_local
+    from assay.registry.artifacts import record_model_version
+    from assay.release.decisions import HallmarkRequest, get_decision_service
     from assay.schemas.common import ModelStage
 
     client, result = deployed_client
     name = settings.tracking.registered_model_name
     live = registry.get(name, result.registered_version)
     staged = registry.register(name, live.artifact_uri, metrics=live.metrics)
+    record_model_version(staged, resolve_uri_to_local(live.artifact_uri))
+    hallmark = get_decision_service().request(
+        HallmarkRequest(kind="model", name=name, version=staged.version, stage="staging"),
+        actor="test",
+    )
+    assert hallmark.status.value == "valid"
     for stage in (ModelStage.VALIDATION, ModelStage.STAGING):
         registry.transition_stage(name, staged.version, stage)
 
@@ -375,7 +392,7 @@ def test_a_staging_version_can_be_shadowed_but_never_take_live_traffic(
         assert response.status_code == 409, (strategy, response.text)
         error = response.json()["error"]
         assert error["code"] == "deployment_refused"
-        assert "only a Production version takes live traffic" in error["message"]
+        assert "only a production hallmark takes live traffic" in error["message"]
     assert client.get("/api/v1/jobs?kind=deployment").json()["count"] == 0
 
     shadow = client.post(
@@ -404,11 +421,28 @@ def test_the_dashboard_payload_can_be_built_outside_a_request(deployed_client):
     assert not broken, broken
 
 
+def test_the_dashboard_reports_the_hallmark_the_serving_version_holds(deployed_client):
+    """The console reads what may serve from this, not from the registry stage."""
+    client, result = deployed_client
+    mark = client.get("/api/v1/dashboard").json()["model"]["hallmark"]
+    assert mark is not None, "the serving version's hallmark is missing"
+    assert mark["stage"] == "production" and mark["forced"] is False
+
+    shown = client.get(f"/api/v1/hallmarks/{mark['id']}").json()
+    assert shown["status"] == "valid"
+    assert shown["artifact"]["version"] == result.registered_version
+    assert shown["scope"]["route"] == mark["route"]
+
+
+def test_the_dashboard_hallmark_is_empty_with_nothing_to_serve(api_client):
+    assert api_client.get("/api/v1/dashboard").json()["model"]["hallmark"] is None
+
+
 def test_a_prediction_cannot_be_pinned_to_an_unapproved_version(
     deployed_client, settings, registry, sample_features
 ):
-    """``model_version`` must not let a caller be answered by a version the gate
-    never cleared."""
+    """``model_version`` must not let a caller be answered by a version no valid
+    production hallmark covers (B08)."""
     client, result = deployed_client
     name = settings.tracking.registered_model_name
     live = registry.get(name, result.registered_version)
@@ -419,7 +453,7 @@ def test_a_prediction_cannot_be_pinned_to_an_unapproved_version(
         json={"features": sample_features, "model_version": unapproved.version},
     )
     assert response.status_code == 409, response.text
-    assert response.json()["error"]["code"] == "version_not_servable"
+    assert response.json()["error"]["code"] == "no_valid_hallmark"
 
     pinned = client.post(
         "/api/v1/predict",
@@ -427,6 +461,7 @@ def test_a_prediction_cannot_be_pinned_to_an_unapproved_version(
     )
     assert pinned.status_code == 200, pinned.text
     assert pinned.json()["model_version"] == live.version
+    assert pinned.json()["hallmark_id"].startswith("hm_")
 
 
 def test_a_model_cannot_be_deployed_onto_another_models_endpoint(
@@ -661,12 +696,15 @@ def test_dashboard_console_has_every_navigation_section(api_client):
         ("automl", "AutoML"),
         ("experiments", "Experiments"),
         # SERVE
+        ("routes", "Routes"),
         ("predict", "Predict"),
         # OPERATE
         ("monitoring", "Observability"),
         ("drift", "Drift"),
         ("retraining", "Retraining"),
         # GOVERN
+        ("registry", "Artifact Registry"),
+        ("hallmarks", "Hallmarks"),
         ("gates", "Approvals & Gates"),
         ("audit", "Audit"),
         ("runtime", "Runtime"),
@@ -810,7 +848,12 @@ def test_model_upload_with_signature_and_metrics(api_client, settings, tmp_path)
         json={"target_stage": "Staging", "comment": "test promotion"},
     )
     assert appr_res.status_code == 409
-    assert "automated gate checks fail" in appr_res.json()["error"]["message"]
+    error = appr_res.json()["error"]
+    assert error["code"] == "gate_refused"
+    assert "failed checks: f1, roc_auc" in error["message"]
+    failed = {c["name"]: c for c in error["details"]["failed_checks"]}
+    assert failed["f1"]["observed"] is None
+    assert "unavailable" in failed["f1"]["detail"]
 
 
 def test_model_upload_multipart_and_gate_preview(api_client, settings, tmp_path):

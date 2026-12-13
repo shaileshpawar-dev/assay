@@ -81,8 +81,10 @@ flowchart LR
    Approve/Reject re-run the gate and record the actor and comment. Approval
    cannot push a failing version through, and there is no `force` in the API.
 7. **Deploy** onto the model's **own endpoint** (blue/green, canary, direct,
-   shadow) as a job. Only a **Production** version takes live traffic; a
-   Staging version can only be shadowed.
+   shadow) as a job, under the **hallmark** that approval issued: a signed
+   release decision bound to the digest of that exact model file. Only a
+   production hallmark takes live traffic; a staging hallmark can only be
+   shadowed.
 8. **Predict** through `POST /api/v1/models/{name}/predict`. The request is
    checked against the signature of the version that actually serves it.
    Unknown or missing fields are refused; unseen categories are scored and
@@ -122,13 +124,14 @@ pass (drift → retrain, with no retraining loop).
 | **Gate + approvals** | thresholds, shared-holdout champion/challenger, persisted decisions, human approve/reject with comments, pending-approval queue |
 | **Jobs** | DB-backed queue, atomic claims, concurrency limit, heartbeats + stale recovery, streamed logs, cancel, retry, idempotency keys — see [docs/jobs.md](docs/jobs.md) |
 | **Deployment** | per-model endpoints; blue/green, canary (health-gated steps), shadow, direct; automatic rollback on a failed rollout; manual rollback |
+| **Release control** | Ed25519-signed **hallmarks** for model versions and prompts; routes that move only by promote and rollback; staleness with fallback or refusal; prompt routes invoked through any OpenAI-compatible endpoint; a release controller that steps a prompt canary through rising shares, holds its own calls to the policy's SLOs at every step, and withdraws it on a breach ([docs/gateway.md](docs/gateway.md#the-release-controller)); a hash-chained audit log — see [docs/hallmarks.md](docs/hallmarks.md) |
 | **Serving** | signature-checked prediction per model, batch prediction, request ids, variant + version in every response, inference log |
 | **Feedback** | ground-truth labels per request (upsert), live quality metrics once enough labels exist |
 | **Monitoring** | Prometheus metrics, latency/error SLOs with a watchdog, alerts (log/DB/webhook/SNS) |
 | **Drift** | per-model data and prediction drift (PSI, Jensen–Shannon, KS/χ²) against the model's own training data; concept drift reported as unavailable without labels |
 | **Retraining** | triggers (drift, performance, volume, schedule) with cooldown; honest training data (base + labelled production rows + optional new dataset); shared-holdout decision; auto-deploy only where configured and never past a required human |
 | **Automation** | scheduled pass: drift scans, retraining triggers, SLO watchdog — claimed via the DB, idempotent, cannot loop |
-| **Console** | Command Center, Models (per-version evaluation, lineage, deployments, observability, audit), Jobs, Predict, Datasets, Training, AutoML, Deployments, Observability, Drift, Retraining, Approvals & Gates, Audit, Runtime, LLMOps, and a guided **New ML Project** workflow |
+| **Console** | Command Center, Models (per-version evaluation, lineage, deployments, observability, audit), Jobs, Routes, Predict, Datasets, Training, AutoML, Deployments, Observability, Drift, Retraining, Artifact Registry, Hallmarks, Approvals & Gates, Audit, Runtime, LLMOps, and a guided **New ML Project** workflow |
 | **Security** | API keys with **viewer, engineer and approver** roles (approve, reject and stage moves need an approver); anonymous read-only access for the console; keys compared in constant time, never stored by the browser and redacted from config and logs; the serving process runs as uid 10001 |
 
 ### Partially supported
@@ -157,10 +160,19 @@ pass (drift → retrain, with no retraining loop).
 
 - **No version serves without the gate.** Deployment is refused (409, before
   any job is queued) for a version that is not in Staging or Production.
-- **Only Production takes live traffic.** Staging clears the thresholds but is
-  never compared with the live model, so a Staging version may only be
+- **Only a production hallmark takes live traffic.** A staging hallmark clears
+  the thresholds but is never compared with the live model, so it may only be
   shadowed. Without this rule, deploying a Staging version would walk it into
   Production without a comparison.
+- **Nothing serves without a valid hallmark.** Every answer -- routed, pinned
+  or the registry fallback -- is checked against one before its model file is
+  loaded, and that file must still hash to its record. Revoking a hallmark
+  stops its route at once. See [hallmarks.md](docs/hallmarks.md).
+- **Prompts serve the same way.** `POST /api/v1/invoke/{route}` renders only
+  the prompt version a valid hallmark covers, and calls only the endpoint and
+  model the hallmark was issued for. A prompt record edited after its
+  decision, or a policy, golden set or endpoint that changed since, makes the
+  hallmark stale, and the route falls back or refuses as the policy says.
 - **Production means "beat the live version".** Approval into Production
   re-runs the thresholds and requires a margin over the live version on shared
   held-out rows.
@@ -168,10 +180,11 @@ pass (drift → retrain, with no retraining loop).
   production profile), passing every check yields `pending_manual`; only a
   recorded Approve promotes. Retraining never deploys past that.
 - **No override through the API.** The deployment request has no `force`
-  field. (The CLI keeps a `--force` for operators; it is written to the audit
-  log.)
+  field. An operator can still override the gate from the CLI, but only as a
+  forced hallmark (`assay hallmarks force`): signed, audited, and flagged
+  wherever it is shown.
 - **Pins are bounded.** A prediction pinned to `model_version` must name a
-  Staging or Production version.
+  version with a valid production hallmark.
 - **An endpoint belongs to one model.** Deploying another model onto it is
   refused, and canary/shadow are refused when two versions take different
   inputs.
@@ -187,9 +200,9 @@ a test asserts the console references no external resource.
 ```
 CONTROL   Command Center · Models · Deployments · Jobs · Incidents
 BUILD     Datasets · Training · AutoML · Experiments
-SERVE     Predict
+SERVE     Routes · Predict
 OPERATE   Observability · Drift · Retraining
-GOVERN    Approvals & Gates · Audit · Runtime
+GOVERN    Artifact Registry · Hallmarks · Approvals & Gates · Audit · Runtime
 LLMOPS    Overview · Prompts · Evaluations · Tokens & Cost · Safety
 ```
 
@@ -202,6 +215,17 @@ LLMOPS    Overview · Prompts · Evaluations · Tokens & Cost · Safety
 - **Predict** builds its form from the serving version's signature, so it works
   for any model trained here, and lets you record the true outcome.
 - **Jobs** lists every job with its live log, cancel and retry.
+- **Artifact Registry** lists models, prompts, golden sets and policies side
+  by side, each version with its digest; a model version without one is shown
+  as pending. **Approvals & Gates** shows the policy the gate decides under,
+  and every decision names the policy it was made under
+  ([docs/artifacts.md](docs/artifacts.md)).
+- **Hallmarks** verifies each signed decision in place: signature, record and
+  every dependency, with approve, reject and revoke. **Routes** shows each
+  route's traffic, the hallmarks it names and its history, with rollback, and
+  for a prompt route, promotion and an invoke playground. **Audit** shows
+  whether the hash chain holds. What may deploy is read from hallmarks, never
+  from a registry stage ([docs/hallmarks.md](docs/hallmarks.md#console)).
 
 The visual language is a restrained glass surface system: translucent panels
 over a quiet background, AA contrast in light and dark, opaque panels for
@@ -244,6 +268,13 @@ POST /api/v1/drift/scan?model=…
 GET  /api/v1/retraining/trigger/evaluate?model=…
 POST /api/v1/retraining/run                    {model_name, dataset_version?}
 
+POST /api/v1/hallmarks                        {kind, name, version, stage, golden_set?}
+GET  /api/v1/routes/{route}                    what a route serves, and its history
+POST /api/v1/routes/{route}/promote            {hallmark_id, strategy?, weight?}
+POST /api/v1/routes/{route}/rollback           {reason?}
+POST /api/v1/invoke/{route}                    {variables, key?} → output, valid, hallmark
+GET  /api/v1/resolve/{route}?key=…             where a split key lands; calls nothing
+
 GET  /api/v1/jobs   /api/v1/jobs/{id}   /api/v1/jobs/{id}/logs
 POST /api/v1/jobs/{id}/cancel   /api/v1/jobs/{id}/retry
 GET  /api/v1/automation          POST /api/v1/automation/run
@@ -270,6 +301,7 @@ schema) is still available and is what `make demo` trains.
 make setup                       # venv + dependencies
 make serve                       # API + console on :8000
 make demo                        # optional: the reference loan model, end to end
+make release-smoke               # optional, after a demo: a prompt route, hallmarked and invoked
 make up                          # optional: + MLflow, Prometheus, Grafana
 ```
 
@@ -298,15 +330,18 @@ phase, with a deprecation warning.
 ## Testing
 
 ```bash
-make test              # unit + integration
+make test              # unit + property + integration
+make test-bypass       # the bypass matrix (trains a model)
 make test-pipeline     # lifecycle pipelines (trains real models)
 make test-all
 ```
 
 | Suite | Tests | Covers |
 |---|---|---|
-| `tests/unit` | 272 | validation, signatures, serving skew, holdout comparison, jobs, drift statistics, approval, stage machine, deployment strategies, rollback, registry (including registration through an MLflow server), LLMOps, the S3 artifact store (against moto's in-process S3), rename compatibility, README claims against the configuration |
-| `tests/integration` | 158 | the real FastAPI app on a real database: datasets, training, AutoML, registry, approvals, deployment refusals, prediction, feedback, monitoring, console contracts, role-based access, model upload |
+| `tests/unit` | 991 | digests and canonical forms, immutable artifact records, the prompt-template sandbox, golden sets (licences, item schemas, split digests, tamper checks), policies (every profile decides as before under its derived policy; a registered `default` sets the bar; tampered records stop the gate), the dialect guard on new SQL, validation, signatures, serving skew, holdout comparison, jobs, drift statistics, approval, stage machine, deployment strategies, rollback, registry (including registration through an MLflow server), LLMOps, the S3 artifact store (against moto's in-process S3), rename compatibility, README claims against the configuration; hallmark signing, key rotation and verification, decisions, routes, the release guard, staleness, invoke and the audit chain; usage per hallmark from the traces, streamed answers and their first token, the stub upstream's injected faults; the policy's gateway section (every earlier digest unchanged), route budgets and their periods, each guardrail pattern, the max_tokens cap; the release controller's steps, judgements and refusals against a fake clock; the gateway contract and its `direct` adapter (the chat-completions wire format, reported and estimated usage); the `litellm` adapter against a labelled FAKE LiteLLM proxy (model groups per hallmark, metadata and tags, each of the gateway's refusals, no fallback when it is unreachable) and the fake itself |
+| `tests/property` | 22 | Hypothesis: identical content always gives the same digest, one changed byte never does; a prompt template is refused at registration or renders deterministically; a golden set's item order never makes a new version, and any changed item or stored byte is caught; any change to a signed hallmark fails verification; a route's split serves each hallmark close to its weight |
+| `tests/integration` | 309 | the real FastAPI app on a real database: datasets, training, AutoML, registry, model digests at training and upload, prompt versions, golden sets, policies (YAML registration, decisions that name their policy), approvals, deployment refusals, prediction, feedback, monitoring, console contracts (including the artifact registry page and the Gates page's policy), role-based access, model upload; hallmarks, routes and invoke over HTTP (against a local stub upstream), and the release pages; usage per hallmark and per route over HTTP, the CLI and the console; budgets (429 with Retry-After), guardrails and a gateway-only policy change over HTTP; a stepped canary through the stub, settled at 10% → 50% → 100% and withdrawn on an injected error rate and on an injected cost, with its API, CLI and console card; prompt routes through the FAKE LiteLLM proxy over real sockets, streamed, with the stub's faults still reaching the hallmark |
+| `tests/bypass` | 21 | the bypass matrix: one named test per closed row ([docs/hallmarks.md](docs/hallmarks.md#bypass-matrix)), and a check that the table and the tests agree |
 | `tests/pipeline` | 18 | invalid data produces no model, drift → trigger → retrain, worse-model rejection, better-model promotion, rollback, shadow |
 | `tests/e2e` | 4 | a user's own dataset through the whole lifecycle over HTTP, dataset immutability, promotion on a changed relationship, automation without loops |
 
@@ -366,6 +401,33 @@ What the image runs by default, stated plainly:
 deployment that lags this repository says so.
 
 ---
+
+## Evidence (Phases 4-9)
+
+Every number below is regenerated by `python -m scripts.evidence` into
+[reports/EVIDENCE.md](reports/EVIDENCE.md) from seeded synthetic inputs:
+the gate's type-I rate and power by simulation, judge calibration with
+intervals (English and Japanese), drift on a stable and a locale-shifted
+replay, and the judge-vs-hidden-label agreement. The phases behind them:
+[evaluation](docs/evaluation.md), [judges](docs/judges.md),
+[online evaluation and drift](docs/online.md), [performance](docs/performance.md),
+[hardening](docs/hardening.md), and the gateway ([gateway.md](docs/gateway.md),
+`python -m scripts.gateway_smoke` for a no-download end-to-end run).
+
+`python -m scripts.release_demo` runs the whole prompt release loop on a real
+local server in about half a minute, with nothing downloaded: evaluation, hallmark,
+a graded canary that settles, and a worse one withdrawn on its grades. Add
+`--serve` to keep its console up. Its upstream and judge are stubs, so it shows
+Assay's behaviour and nothing about a model.
+
+With real models and people's grades (ESCI, English and Japanese), a 3B local
+judge reached a kappa of 0.23 and 0.27, so Assay does not let it gate, and a
+longer prompt was refused for being no better than a short one
+([judges](docs/judges.md#a-real-judge-on-real-labels)).
+`python -m scripts.gateway_live` checks Assay against a real LiteLLM.
+
+Not yet evidenced: a judge that may gate, MSLR-WEB10K fixtures, GPU
+performance frontiers, and Postgres/MinIO/Kubernetes.
 
 ## Limitations
 

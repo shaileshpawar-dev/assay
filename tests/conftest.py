@@ -73,10 +73,13 @@ def db(settings, tmp_path):
 def clean_singletons(db):
     """Reset every module-level singleton so tests do not leak state."""
     import assay.api.serving as serving
+    import assay.core.audit as audit_log
+    import assay.core.signing as signing
     import assay.deployment.base as deployment_base
     import assay.deployment.local_provider as local_provider
     import assay.deployment.manager as manager_module
     import assay.deployment.model_cache as model_cache
+    import assay.gateway.deployments as gateway_deployments
     import assay.llmops.client as llm_client
     import assay.llmops.cost as llm_cost
     import assay.llmops.prompts.registry as prompt_registry
@@ -85,6 +88,11 @@ def clean_singletons(db):
     import assay.monitoring.inference_log as inference_log
     import assay.monitoring.service as monitoring_service
     import assay.registry.factory as registry_factory
+    import assay.release.decisions as decisions
+    import assay.release.guard as release_guard
+    import assay.release.hallmarks as hallmarks
+    import assay.release.invoke as release_invoke
+    import assay.release.routes as release_routes
     import assay.retraining.trigger as retraining_trigger
     from assay.monitoring.metrics import reset_metrics
 
@@ -103,6 +111,16 @@ def clean_singletons(db):
         (llm_cost, "_TRACKER"),
         (token_tracking, "_STORE"),
         (prompt_registry, "_REGISTRY"),
+        # The audit log caches its database; without this a test's audit rows
+        # land in whichever test database was first in use.
+        (audit_log, "_AUDIT"),
+        (signing, "_KEYRING"),
+        (hallmarks, "_STORE"),
+        (decisions, "_SERVICE"),
+        (release_routes, "_STORE"),
+        (release_guard, "_GUARD"),
+        (release_invoke, "_SERVICE"),
+        (gateway_deployments, "_SERVICE"),
     ]
     for module, attribute in modules:
         setattr(module, attribute, None)

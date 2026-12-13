@@ -117,6 +117,32 @@ def test_an_engineer_cannot_approve(secured):
     assert "approver role" in response.json()["error"]["message"]
 
 
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/api/v1/policies", {"name": "default", "policy": "thresholds: {min_f1: 0.1}"}),
+        ("/api/v1/artifacts/policy", {"name": "default", "content": {"thresholds": {}}}),
+    ],
+)
+def test_an_engineer_cannot_set_the_policy(secured, path, body):
+    response = secured.post(path, json=body, headers=_key("engineer"))
+
+    assert response.status_code == 403
+    assert "approver role" in response.json()["error"]["message"]
+    assert secured.get("/api/v1/policies").json()["active"]["source"] == "profile"
+
+
+def test_an_approver_sets_the_policy(secured):
+    response = secured.post(
+        "/api/v1/policies",
+        json={"name": "default", "policy": "thresholds: {min_f1: 0.1}"},
+        headers=_key("approver"),
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["author"] == "approver-bot"
+
+
 def test_an_approver_reaches_the_decision(secured):
     # Past authorization, the handler answers for the missing model itself.
     response = secured.post(
@@ -129,6 +155,17 @@ def test_an_approver_reaches_the_decision(secured):
     ("method", "path", "role"),
     [
         ("GET", "/api/v1/models", "viewer"),
+        ("GET", "/api/v1/artifacts", "viewer"),
+        ("GET", "/api/v1/artifacts/prompt/p/versions/1", "viewer"),
+        ("POST", "/api/v1/artifacts/prompt", "engineer"),
+        ("POST", "/api/v1/artifacts/prompt/p/versions/1/render", "engineer"),
+        ("GET", "/api/v1/artifacts/golden_set/g/versions/1/splits/eval", "viewer"),
+        ("POST", "/api/v1/artifacts/golden_set", "engineer"),
+        ("GET", "/api/v1/policies", "viewer"),
+        ("GET", "/api/v1/policies/default", "viewer"),
+        ("POST", "/api/v1/policies", "approver"),
+        ("POST", "/api/v1/policies/", "approver"),
+        ("POST", "/api/v1/artifacts/policy", "approver"),
         ("POST", "/api/v1/predict", "engineer"),
         ("POST", "/api/v1/deployments/rollback", "engineer"),
         ("POST", "/api/v1/models/m/versions/3/approve", "approver"),

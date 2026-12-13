@@ -1,0 +1,33 @@
+{
+  "gate": {
+    "simulations": 500,
+    "type_i_rate": 0.036,
+    "power_at_1.2x_mde": 0.886,
+    "planted_effect": 0.0254
+  },
+  "judge_calibration": {
+    "en": {
+      "kappa": 0.902,
+      "kappa_lower": 0.876,
+      "kappa_upper": 0.923
+    },
+    "ja": {
+      "kappa": 0.841,
+      "kappa_lower": 0.805,
+      "kappa_upper": 0.869
+    }
+  },
+  "drift": {
+    "stable_alerts": [],
+    "locale_shift_alerts": [
+      "input"
+    ]
+  },
+  "hidden_label_experiment": {
+    "releases": 200,
+    "agreement": 0.895,
+    "lower": 0.845,
+    "upper": 0.93
+  },
+  "inputs": "seeded synthetic data; ESCI, MSLR-WEB10K and GPU runs are not included"
+}

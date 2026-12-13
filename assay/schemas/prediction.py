@@ -118,6 +118,9 @@ class PredictionResponse(BaseModel):
         description="Accepted but notable: values outside the training range, unseen "
         "categories, imputed nulls.",
     )
+    hallmark_id: str | None = Field(
+        default=None, description="The hallmark that let this version answer."
+    )
     created_at: str = Field(default_factory=utcnow_iso)
 
 
@@ -131,6 +134,9 @@ class BatchPredictionResponse(BaseModel):
     probabilities: list[float] | None = None
     threshold: float | None = None
     inference_latency_ms: float
+    hallmark_id: str | None = Field(
+        default=None, description="The hallmark that let this version answer."
+    )
     created_at: str = Field(default_factory=utcnow_iso)
 
 

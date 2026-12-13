@@ -80,12 +80,12 @@ def predict_batch(
 
 @router.get("/model", response_model=ModelInfoResponse, summary="Currently serving model")
 def current_model() -> ModelInfoResponse:
-    service = get_prediction_service()
-    model, _variant = service.resolve_model()
+    resolution = get_prediction_service().resolve()
+    model = resolution.model
     return ModelInfoResponse(
         model_name=model.model_name,
         model_version=model.version,
-        model_stage=model.stage,
+        model_stage=resolution.stage,
         algorithm=model.algorithm,
         artifact_uri=model.artifact_uri,
         dataset_version=model.dataset_version,

@@ -3,7 +3,8 @@
 Execution model
 ---------------
 Jobs are rows in the operational database. Each API process runs one worker
-thread that claims queued jobs and one heartbeat thread. That gives:
+thread that claims queued jobs, one heartbeat thread, and one that grades live
+calls (docs/online.md). That gives:
 
 * **No duplicate execution.** A claim is a single ``BEGIN IMMEDIATE``
   transaction, so two processes (uvicorn workers, replicas sharing a volume)
@@ -173,7 +174,11 @@ class JobRunner:
         if self.config.inline or self._threads:
             return
         self._stop.clear()
-        for target, name in ((self._work, "assay-job-worker"), (self._beat, "assay-job-beat")):
+        for target, name in (
+            (self._work, "assay-job-worker"),
+            (self._beat, "assay-job-beat"),
+            (self._grade, "assay-online-judge"),
+        ):
             thread = threading.Thread(target=target, name=name, daemon=True)
             thread.start()
             self._threads.append(thread)
@@ -280,7 +285,10 @@ class JobRunner:
             self.execute(job)
 
     def _beat(self) -> None:
+        from assay.gateway.deployments import sweep_gateway
         from assay.jobs.automation import claim_tick, run_tick
+        from assay.release.controller import advance_running
+        from assay.release.staleness import claim_sweep, run_sweep
 
         while not self._stop.wait(self.config.heartbeat_seconds):
             try:
@@ -294,6 +302,38 @@ class JobRunner:
                     run_tick(self.settings)
             except Exception as exc:
                 logger.error("automation.tick_failed", extra={"error": str(exc)})
+            swept = False
+            try:
+                swept = claim_sweep(self.settings)
+                if swept:
+                    run_sweep(self.settings)
+            except Exception as exc:
+                logger.error("release.sweep_failed", extra={"error": str(exc)})
+            # Under the litellm adapter the sweep also reconciles the
+            # gateway's deployments (docs/gateway.md, Reconciling).
+            if swept:
+                try:
+                    sweep_gateway()
+                except Exception as exc:
+                    logger.error("gateway.sweep_failed", extra={"error": str(exc)})
+            # Prompt canaries advance here, not as jobs: a run mostly waits for
+            # its step's calls, and would hold this process's one job worker.
+            # Every process advances them; each advance is one transaction.
+            try:
+                advance_running(self.settings)
+            except Exception as exc:
+                logger.error("release.canary_tick_failed", extra={"error": str(exc)})
+
+    def _grade(self) -> None:
+        """Grade sampled live calls (docs/online.md), on a thread of its own: a
+        judge can take seconds a call, and a stalled heartbeat fails jobs."""
+        from assay.llmops.online_judge import tick
+
+        while not self._stop.wait(self.config.heartbeat_seconds):
+            try:
+                tick(self.settings, self._stop.is_set)
+            except Exception as exc:
+                logger.error("online.tick_failed", extra={"error": str(exc)})
 
     # -- recovery ------------------------------------------------------------------ #
     def recover(self) -> int:

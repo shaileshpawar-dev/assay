@@ -435,6 +435,24 @@ const MODEL_PREF = "assay-model";
 
 function hashQuery(){ return new URLSearchParams(location.hash.split("?")[1] || ""); }
 
+/* What lets a model version serve is a valid hallmark, not its registry stage
+   (docs/hallmarks.md): a production one for live traffic, a staging one for a
+   shadow only. The console asks the API which the version holds, as the
+   release guard does. Production first; null when the API did not answer, so
+   an unknown is never shown as "none". */
+async function versionHallmarks(name, version, ttl){
+  const q = new URLSearchParams({ kind:"model", status:"valid", name:String(name),
+                                  version:String(version), limit:"20" });
+  try {
+    const d = await api.get(`/api/v1/hallmarks?${q}`, ttl === undefined ? 0 : ttl);
+    const rank = m => (m.scope && m.scope.stage === "production" ? 0 : 1);
+    return (d.hallmarks || []).slice().sort((a, b) => rank(a) - rank(b));
+  } catch(e){ return null; }
+}
+function markFor(marks, stage){
+  return (marks || []).find(m => m.scope && m.scope.stage === stage) || null;
+}
+
 async function listModels(){
   try { return (await api.get("/api/v1/models", 8000)).models || []; }
   catch(e){ return null; }
@@ -806,6 +824,7 @@ function runStatusBadge(status){
 const ICON_PATHS = {
   grid:      "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
   layers:    "M12 3 3 8l9 5 9-5-9-5zM3 13l9 5 9-5M3 17.5l9 5 9-5",
+  box:       "M21 8 12 3 3 8v8l9 5 9-5V8zM3 8l9 5 9-5M12 13v8",
   deploy:    "M12 20V6M12 6 6 12M12 6l6 6M5 3h14",
   bell:      "M18 9a6 6 0 1 0-12 0c0 5-2 6-2 6h16s-2-1-2-6M10.5 20a2 2 0 0 0 3 0",
   database:  "M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3",
@@ -836,6 +855,8 @@ const ICON_PATHS = {
   target:    "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9zM12 11.2a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6z",
   check2:    "M4 12.5 9 17.5 20 6.5",
   stop:      "M7 7h10v10H7z",
+  seal:      "M12 3a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM9 14.2 7.5 21l4.5-2.6 4.5 2.6-1.5-6.8M9.6 9l1.7 1.7 3.1-3.1",
+  route:     "M6 21V9a3 3 0 0 1 3-3h9M15 3l3 3-3 3M6 13a3 3 0 0 0 3 3h9M15 13l3 3-3 3",
 };
 
 /* 16px default: it sits on the cap height of 13px UI text without optical

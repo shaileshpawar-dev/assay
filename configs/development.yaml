@@ -69,6 +69,17 @@ llm:
   model: mock-small
   safety_enabled: true
 
+# Prompt routes (docs/hallmarks.md, Invoke) call an OpenAI-compatible endpoint.
+# Ollama serves one here once it is installed and the model pulled; until
+# then prompt hallmarks are issued, and invoking one reports the endpoint as
+# unreachable.
+invoke:
+  endpoints:
+    ollama:
+      base_url: http://localhost:11434/v1
+      model: llama3.2:3b
+  default_endpoint: ollama
+
 aws:
   enabled: false
   region: us-east-1

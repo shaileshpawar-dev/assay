@@ -17,7 +17,7 @@ Every phase must keep these true.
 | # | Invariant |
 |---|---|
 | I1 | **No hallmark, no traffic.** A route serves an artifact only under a valid, signed decision ("hallmark") whose digest matches it |
-| I2 | **Evidence binding.** A hallmark stays valid only while every digest it names — artifact, golden set, judge, policy — is unchanged |
+| I2 | **Evidence binding.** A hallmark stays valid only while every digest it names — artifact, golden set, judge, policy — is unchanged; a policy is compared by its decision rules, since its gateway section governs calls, not decisions |
 | I3 | **Calibrated judges only.** LLM-judge output gates a release only if its measured agreement with human labels clears policy |
 | I4 | **No promotion on noise.** A candidate wins only if the lower bound of its paired confidence interval clears the margin |
 | I5 | **Separation of duties.** Where a human is required, the approver is not the author, and approval re-runs every check |
@@ -32,9 +32,9 @@ Every phase must keep these true.
 | Phase | Outcome | Gate | Status |
 |---|---|---|---|
 | 0 | Stabilise and rename: green CI, honest docs, roles-based auth, the name Assay | 10 CI jobs green; writes need a key | In progress |
-| 1 | Unified artifacts and policies: one registry for models, prompts, endpoint configs, judges and golden sets, content-addressed; policies as versioned code | Digest property tests pass | Planned |
-| 2 | Hallmarks and enforcement: signed decisions, routes owned by Assay, staleness, prompt invoke path | Every bypass-matrix row closed by a test | Planned |
-| 3 | Governed gateway: LiteLLM as the data plane, hallmark-driven canary and shadow, budgets, guardrails | Auto-rollback on an injected breach | Planned |
+| 1 | Unified artifacts and policies: one registry for models, prompts, endpoint configs, judges and golden sets, content-addressed; policies as versioned code | Digest property tests pass | Gate met locally, not merged |
+| 2 | Hallmarks and enforcement: signed decisions, routes owned by Assay, staleness, prompt invoke path | Every bypass-matrix row closed by a test | Gate met locally, not merged |
+| 3 | Governed gateway: LiteLLM as the data plane, hallmark-driven canary and shadow, budgets, guardrails | Auto-rollback on an injected breach | In progress |
 | 4 | Golden sets and paired evaluation: bootstrap intervals, minimum detectable effect, refusal on noise | Type-I ≤ 5% and power ≥ 80% in simulation | Planned |
 | 5 | Calibrated judges: agreement with human labels (English and Japanese) as a gate precondition | An uncalibrated judge cannot gate | Planned |
 | 6 | Online evaluation and LLM drift, checked against hidden labels | A planted regression is rolled back online | Planned |
@@ -53,6 +53,47 @@ Every phase must keep these true.
 - [x] Repository renamed on GitHub: `shaileshpawar-dev/assay` (the old URL redirects)
 - [x] The production image, run locally, serves the console and refuses writes without a key
 - [x] The Compose stack runs locally: the bootstrap registers, promotes and deploys a model through the MLflow server, Prometheus scrapes the API, and Grafana loads both dashboards
+
+## Phase 1 gate
+
+Design: [artifacts.md](artifacts.md).
+
+- [x] Artifact registry: kinds, canonical digests and immutable records; every model version digested, with the model registry kept as the compatibility view
+- [x] Prompt versions: sandboxed Jinja2, variables and output JSON schemas, generation parameters, target route
+- [x] Golden sets: content-addressed JSONL splits with provenance, licence and NFC normalisation
+- [x] Policies: pydantic-validated YAML, versioned and digested; the gate reads the active policy, and every profile decides as before
+- [x] New SQL is dialect-neutral, guarded by a test
+- [x] Property tests: one changed byte gives a new digest; identical content gives the same digest
+- [x] A prompt version and a model version list side by side in one registry view
+
+## Phase 2 gate
+
+Design: [hallmarks.md](hallmarks.md).
+
+- [x] Hallmarks signed with Ed25519; verification checks the signature, the record and every dependency
+- [x] One decision service issues hallmarks for models and prompts, check by check, with separation of duties where a human is required
+- [x] Routes owned by Assay: they move only through promote and rollback, and a direct stage move is refused with `alias_direct_move`
+- [x] Every serving path resolves through a valid hallmark: prediction, pins, the registry fallback and invoke
+- [x] Staleness engine, with the policy's `on_stale`: fallback or refuse
+- [x] `POST /api/v1/invoke/{route}` serves prompt routes from an OpenAI-compatible endpoint
+- [x] Hash-chained audit log, with verification
+- [x] Every bypass-matrix row closed so far has a passing named test
+- [x] Editing a prompt behind a live route triggers fallback or refusal, per policy
+- [x] A tampered hallmark or audit event fails verification
+- [x] The console decides what may serve from hallmarks, with Hallmarks and Routes pages and the audit chain's verdict
+- [x] A local run, end to end: train, hallmark, deploy, a prompt route invoked through the stub, a canary, and a revoked canary withdrawn, its share back on the current hallmark (`scripts/release_smoke.py` in CI)
+
+## Phase 3 gate
+
+Design: [gateway.md](gateway.md).
+
+- [x] Cost per 1,000 calls is visible per hallmark, with error rate, latency and TTFT (API, CLI, console)
+- [x] A canary steps 10% → 50% → 100% under Assay's control, and is withdrawn on an injected error-rate breach and on an injected cost breach
+- [x] Budgets and guardrails come from the policy, and every policy written before Phase 3 keeps its digest
+- [ ] The controller writes one gateway deployment per hallmark, removes it after its traffic, and restores one edited behind its back
+- [x] A direct call to a governed model group with a team key is refused, against a real LiteLLM proxy and not only the fake (`scripts/gateway_live.py`, LiteLLM v1.112.3)
+- [ ] Every new bypass-matrix row (B17–B21) has a passing named test
+- [ ] A local run, end to end, through the stub upstream (`scripts/gateway_smoke.py` in CI)
 
 ## Out of scope
 

@@ -59,6 +59,12 @@ class TraceStore:
         rendered_prompt: str | None = None,
         output_text: str | None = None,
         metadata: dict[str, Any] | None = None,
+        hallmark_id: str | None = None,
+        route: str | None = None,
+        variant: str | None = None,
+        output_valid: bool | None = None,
+        ttft_ms: float | None = None,
+        guardrail: str | None = None,
     ) -> LLMTrace:
         trace = LLMTrace(
             request_id=request_id,
@@ -79,6 +85,12 @@ class TraceStore:
             metadata={**(metadata or {}), "tokens_estimated": usage.estimated},
             git_commit=git_commit(),
             created_at=utcnow_iso(),
+            hallmark_id=hallmark_id,
+            route=route,
+            variant=variant,
+            output_valid=output_valid,
+            ttft_ms=round(float(ttft_ms), 3) if ttft_ms is not None else None,
+            guardrail=guardrail,
         )
 
         try:
@@ -87,7 +99,8 @@ class TraceStore:
                 "prompt_version, temperature, max_tokens, input_tokens, output_tokens, "
                 "total_tokens, latency_ms, estimated_cost_usd, status, error_code, "
                 "safety_verdict, rendered_prompt, output_text, metadata, git_commit, "
-                "created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "created_at, hallmark_id, route, variant, output_valid, ttft_ms, guardrail) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     trace.id,
                     trace.request_id,
@@ -110,6 +123,12 @@ class TraceStore:
                     dumps(trace.metadata),
                     trace.git_commit,
                     trace.created_at,
+                    trace.hallmark_id,
+                    trace.route,
+                    trace.variant,
+                    None if trace.output_valid is None else int(trace.output_valid),
+                    trace.ttft_ms,
+                    trace.guardrail,
                 ),
             )
         except Exception as exc:
@@ -221,6 +240,38 @@ class TraceStore:
             }
             for row in rows
         ]
+
+
+# Copies what traces written before schema v6 kept only in their metadata.
+BACKFILL_SELECT_SQL = "SELECT id, metadata FROM llm_traces WHERE hallmark_id IS NULL"
+BACKFILL_UPDATE_SQL = (
+    "UPDATE llm_traces SET hallmark_id = ?, route = ?, variant = ?, output_valid = ? "
+    "WHERE id = ?"
+)
+
+
+def backfill_trace_columns(conn: Any) -> int:
+    """Fill the v6 columns of older route traces from their metadata, once,
+    when the columns are added. Returns how many traces were filled."""
+    filled = 0
+    for row in conn.execute(BACKFILL_SELECT_SQL).fetchall():
+        meta = loads(row[1], {})
+        hallmark = meta.get("hallmark_id") if isinstance(meta, dict) else None
+        if not isinstance(hallmark, str) or not hallmark:
+            continue
+        valid = meta.get("valid")
+        conn.execute(
+            BACKFILL_UPDATE_SQL,
+            (
+                hallmark,
+                meta.get("route"),
+                meta.get("variant"),
+                None if not isinstance(valid, bool) else int(valid),
+                row[0],
+            ),
+        )
+        filled += 1
+    return filled
 
 
 def _to_trace(data: dict[str, Any]) -> LLMTrace:

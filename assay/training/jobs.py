@@ -311,6 +311,7 @@ def execute_training_run(run_id: str, checkpoint: Any = None) -> str:
             target_stage=run.target_stage or "Production",
             model_name=run.model_name,
             settings=run_settings,
+            requested_by=run.requested_by,
         )
     except Exception as exc:
         if exc.__class__.__name__ == "JobCancelled":

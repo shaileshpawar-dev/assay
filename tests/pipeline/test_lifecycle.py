@@ -20,6 +20,7 @@ from contextlib import contextmanager
 import pytest
 
 from assay.core.exceptions import DataValidationError
+from assay.release.decisions import HallmarkRequest, get_decision_service
 from assay.schemas.common import (
     DeploymentStrategy,
     ModelStage,
@@ -401,13 +402,14 @@ def test_better_candidate_is_promoted_and_deployed(platform, monkeypatch):
     registry = platform["registry"]
     name = platform["settings"].tracking.registered_model_name
 
-    def candidate_wins(candidate, incumbent, settings=None):
+    def candidate_wins(candidate, incumbent, settings=None, policy=None):
         return compare_to_production(
             candidate.metrics,
             {"roc_auc": 0.55, "f1": 0.40},
             candidate_version=candidate.version,
             baseline_version=incumbent.version if incumbent else None,
             settings=settings,
+            policy=policy,
         )
 
     monkeypatch.setattr(pipeline_module, "compare_on_shared_holdout", candidate_wins)
@@ -457,9 +459,16 @@ def test_rollback_restores_the_previous_model_end_to_end(platform):
     )
 
     second = _train(platform, run_name="second")
-    # Only a Production version takes live traffic.
-    for stage in (ModelStage.VALIDATION, ModelStage.STAGING, ModelStage.PRODUCTION):
-        registry.transition_stage(name, second.registered_version, stage)
+    # Only a production hallmark takes live traffic. The two models are equally
+    # good, so the gate would refuse the second: an operator forces it, which is
+    # what a rollout that later needs rolling back looks like.
+    get_decision_service().force(
+        HallmarkRequest(
+            kind="model", name=name, version=second.registered_version, stage="production"
+        ),
+        actor="operator",
+        reason="test: roll the second model out regardless of the comparison",
+    )
     manager.deploy(
         DeploymentRequest(
             model_version=second.registered_version, strategy=DeploymentStrategy.BLUE_GREEN
@@ -515,6 +524,13 @@ def test_shadow_records_predictions_without_serving_them(platform, sample_featur
     )
 
     second = _train(platform, run_name="shadow-candidate")
+    # A staging hallmark carries a shadow, never live traffic (I6).
+    get_decision_service().request(
+        HallmarkRequest(
+            kind="model", name=name, version=second.registered_version, stage="staging"
+        ),
+        actor="test",
+    )
     for stage in (ModelStage.VALIDATION, ModelStage.STAGING):
         registry.transition_stage(name, second.registered_version, stage)
     result = manager.deploy(

@@ -1,7 +1,8 @@
 """Deployment pipeline entrypoint.
 
-Used by the CD workflow. Runs the pre-deployment gate, deploys with the
-configured strategy, verifies health with a real smoke request, and rolls back
+Used by the CD workflow. Deploys under the version's hallmark with the
+configured strategy (a version without a valid hallmark is refused before
+anything changes), verifies health with a real smoke request, and rolls back
 automatically if that smoke test fails.
 
 Exit codes: 0 deployed and healthy, 2 deployment rejected or rolled back,
@@ -29,7 +30,7 @@ logger = get_logger("assay.pipeline.deployment")
 def run(
     version: int | None = None,
     strategy: str | None = None,
-    force: bool = False,
+    hallmark_id: str | None = None,
     smoke_test: bool = True,
     report_path: str | None = None,
 ) -> tuple[int, dict[str, Any]]:
@@ -49,10 +50,10 @@ def run(
         result = manager.deploy(
             DeploymentRequest(
                 model_version=target,
+                hallmark_id=hallmark_id,
                 strategy=DeploymentStrategy(strategy) if strategy else None,
                 reason="deployment pipeline",
             ),
-            force=force,
             actor="pipeline",
         )
     except AssayError as exc:
@@ -150,7 +151,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Assay deployment pipeline")
     parser.add_argument("--version", type=int)
     parser.add_argument("--strategy", choices=["blue_green", "canary", "shadow", "direct"])
-    parser.add_argument("--force", action="store_true")
+    parser.add_argument(
+        "--hallmark", help="the hallmark to roll out (default: the newest valid one)"
+    )
     parser.add_argument("--no-smoke-test", action="store_true")
     parser.add_argument("--report")
     args = parser.parse_args(argv)
@@ -159,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
     code, _ = run(
         version=args.version,
         strategy=args.strategy,
-        force=args.force,
+        hallmark_id=args.hallmark,
         smoke_test=not args.no_smoke_test,
         report_path=args.report,
     )
