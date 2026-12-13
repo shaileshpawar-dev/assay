@@ -19,13 +19,13 @@ import argparse
 import sys
 from typing import Any
 
-from app.core.logging import configure_from_settings, get_logger
-from app.core.utils import write_json
-from app.retraining.pipeline import RetrainingPipeline
-from app.retraining.trigger import evaluate_trigger
-from app.schemas.common import RetrainingStatus
+from assay.core.logging import configure_from_settings, get_logger
+from assay.core.utils import write_json
+from assay.retraining.pipeline import RetrainingPipeline
+from assay.retraining.trigger import evaluate_trigger
+from assay.schemas.common import RetrainingStatus
 
-logger = get_logger("fmops.pipeline.retraining")
+logger = get_logger("assay.pipeline.retraining")
 
 
 def run(
@@ -79,7 +79,7 @@ def run(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="FMOps retraining pipeline")
+    parser = argparse.ArgumentParser(description="Assay retraining pipeline")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--check-only", action="store_true")
     group = parser.add_mutually_exclusive_group()

@@ -72,7 +72,7 @@ def churn_frame(
 @pytest.fixture
 def isolated_datasets(settings, tmp_path, monkeypatch):
     """A dataset registry of this test's own, so nothing leaks between tests."""
-    import app.data.versioning as versioning
+    import assay.data.versioning as versioning
 
     registry = versioning.DatasetRegistry(settings)
     registry.manifest_path = tmp_path / "versions.json"
@@ -161,7 +161,7 @@ def test_a_users_own_model_through_the_whole_lifecycle(
     models = {m["name"]: m for m in _ok(client.get("/api/v1/models"))["models"]}
     assert MODEL in models
     assert models[MODEL]["target"] == "churned"
-    assert models[MODEL]["endpoint"] == "fmops-churn-model"
+    assert models[MODEL]["endpoint"] == "assay-churn-model"
     reference = settings.tracking.registered_model_name
     assert reference not in models or models[reference]["target"] != "churned"
     signature = _ok(client.get(f"/api/v1/models/{MODEL}/signature?version={v1}"))
@@ -200,7 +200,7 @@ def test_a_users_own_model_through_the_whole_lifecycle(
         ),
         202,
     )
-    assert deploy["endpoint"] == "fmops-churn-model"
+    assert deploy["endpoint"] == "assay-churn-model"
     _job(client, deploy["job"]["id"])
     live = _ok(client.get(f"/api/v1/deployments/current?model={MODEL}"))
     assert live["deployment"]["state"] == "live"

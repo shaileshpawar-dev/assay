@@ -21,7 +21,7 @@ same application that was low-risk last year is high-risk now — **with identic
 input distributions**. No amount of input monitoring detects this, because
 nothing about the inputs changed.
 
-This platform demonstrates it rather than asserting it. `app/data/generator.py`
+This platform demonstrates it rather than asserting it. `assay/data/generator.py`
 has a `concept` drift mode that alters the coefficients mapping features to the
 outcome (weakening credit score, strengthening DTI, reversing utilisation) while
 leaving every input distribution untouched. A drift scan over that data reports
@@ -144,7 +144,7 @@ diagnostic and completely unacceptable on a request path. Turn it on when you
 are hunting a descriptor leak, and expect the sampler to get slower:
 
 ```bash
-FMOPS_MONITORING__SAMPLE_OPEN_FILES=true
+ASSAY_MONITORING__SAMPLE_OPEN_FILES=true
 ```
 
 ### Business / operational
@@ -154,24 +154,24 @@ model-usage-by-version, LLM token consumption and estimated spend.
 
 ## Prometheus
 
-Scrape `/metrics`. 40 metric families (`curl -s localhost:8000/metrics | grep -c '^# HELP fmops_'`):
+Scrape `/metrics`. 40 metric families (`curl -s localhost:8000/metrics | grep -c '^# HELP assay_'`):
 
 ```
-fmops_predictions_total{model_name,model_version,variant,outcome}
-fmops_prediction_latency_seconds{model_name,model_version,variant}
-fmops_prediction_probability{model_name,model_version}     # prediction-drift signal
-fmops_model_metric{model_name,model_version,metric}         # offline
-fmops_live_model_metric{model_name,model_version,metric}    # from labels
-fmops_drift_score{model_name,drift_type}
-fmops_feature_drift_score{model_name,feature}
-fmops_drift_detected{model_name}
-fmops_deployment_traffic_percent{endpoint,model_name,model_version}
-fmops_rollbacks_total{endpoint,reason}
-fmops_retraining_events_total{trigger,status,decision}
-fmops_approval_decisions_total{model_name,decision}
-fmops_llm_tokens_total{provider,model,direction}
-fmops_llm_cost_usd_total{provider,model}
-fmops_llm_safety_findings_total{check,severity}
+assay_predictions_total{model_name,model_version,variant,outcome}
+assay_prediction_latency_seconds{model_name,model_version,variant}
+assay_prediction_probability{model_name,model_version}     # prediction-drift signal
+assay_model_metric{model_name,model_version,metric}         # offline
+assay_live_model_metric{model_name,model_version,metric}    # from labels
+assay_drift_score{model_name,drift_type}
+assay_feature_drift_score{model_name,feature}
+assay_drift_detected{model_name}
+assay_deployment_traffic_percent{endpoint,model_name,model_version}
+assay_rollbacks_total{endpoint,reason}
+assay_retraining_events_total{trigger,status,decision}
+assay_approval_decisions_total{model_name,decision}
+assay_llm_tokens_total{provider,model,direction}
+assay_llm_cost_usd_total{provider,model}
+assay_llm_safety_findings_total{check,severity}
 ```
 
 **Cardinality note:** the HTTP metrics label on the *templated* route path
@@ -190,10 +190,10 @@ restart mid-rollout.
 
 Two provisioned dashboards (`monitoring/grafana/dashboards/`):
 
-- **FMOps – MLOps**: live version, offline vs live quality, drift score and
+- **Assay – MLOps**: live version, offline vs live quality, drift score and
   per-feature bar gauge, traffic split during a canary, latency percentiles
   against the SLO, retraining outcomes, approval decisions, resources.
-- **FMOps – LLMOps**: token throughput, cumulative spend by model, calls by
+- **Assay – LLMOps**: token throughput, cumulative spend by model, calls by
   prompt version (a prompt rollout looks exactly like a model canary), evaluation
   scores per prompt version, safety findings, blocked requests.
 

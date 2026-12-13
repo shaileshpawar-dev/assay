@@ -100,7 +100,7 @@ jobs:
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
-          role-session-name: fmops-cd-${{ github.run_id }}
+          role-session-name: assay-cd-${{ github.run_id }}
 
       - name: Log in to ECR
         uses: aws-actions/amazon-ecr-login@v2
@@ -168,7 +168,7 @@ jobs:
       url: ${{ vars.STAGING_URL }}
     timeout-minutes: 30
     env:
-      FMOPS_ENV: staging
+      ASSAY_ENV: staging
     steps:
       - uses: actions/checkout@v4
 
@@ -187,16 +187,16 @@ jobs:
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
-          role-session-name: fmops-staging-${{ github.run_id }}
+          role-session-name: assay-staging-${{ github.run_id }}
 
       - name: Verify AWS access
-        run: python -m app.cli aws status
+        run: python -m assay.cli aws status
 
       - name: Evaluate the release candidate against the approval gate
         id: evaluate
         env:
-          FMOPS_AWS__ENABLED: "true"
-          FMOPS_AWS__S3_BUCKET: ${{ vars.ARTIFACT_BUCKET }}
+          ASSAY_AWS__ENABLED: "true"
+          ASSAY_AWS__S3_BUCKET: ${{ vars.ARTIFACT_BUCKET }}
         run: |
           set +e
           python -m pipelines.evaluation_pipeline \
@@ -215,10 +215,10 @@ jobs:
 
       - name: Deploy
         env:
-          FMOPS_AWS__ENABLED: "true"
-          FMOPS_AWS__S3_BUCKET: ${{ vars.ARTIFACT_BUCKET }}
-          FMOPS_AWS__SAGEMAKER_ROLE_ARN: ${{ vars.SAGEMAKER_ROLE_ARN }}
-          FMOPS_AWS__SAGEMAKER_TRAINING_IMAGE: ${{ vars.ECR_REGISTRY }}/inference:${{ needs.guard.outputs.image_tag }}
+          ASSAY_AWS__ENABLED: "true"
+          ASSAY_AWS__S3_BUCKET: ${{ vars.ARTIFACT_BUCKET }}
+          ASSAY_AWS__SAGEMAKER_ROLE_ARN: ${{ vars.SAGEMAKER_ROLE_ARN }}
+          ASSAY_AWS__SAGEMAKER_TRAINING_IMAGE: ${{ vars.ECR_REGISTRY }}/inference:${{ needs.guard.outputs.image_tag }}
         run: |
           python -m pipelines.deployment_pipeline \
             --strategy ${{ inputs.strategy || 'blue_green' }} \
@@ -270,7 +270,7 @@ jobs:
       (startsWith(github.ref, 'refs/tags/v') || inputs.environment == 'production')
     timeout-minutes: 45
     env:
-      FMOPS_ENV: production
+      ASSAY_ENV: production
     steps:
       - uses: actions/checkout@v4
 
@@ -289,17 +289,17 @@ jobs:
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
-          role-session-name: fmops-prod-${{ github.run_id }}
+          role-session-name: assay-prod-${{ github.run_id }}
 
       - name: Record the current production version for rollback
         id: current
         env:
-          FMOPS_AWS__ENABLED: "true"
-          FMOPS_AWS__S3_BUCKET: ${{ vars.ARTIFACT_BUCKET }}
+          ASSAY_AWS__ENABLED: "true"
+          ASSAY_AWS__S3_BUCKET: ${{ vars.ARTIFACT_BUCKET }}
         run: |
           version=$(python -c "
-          from app.registry.factory import get_registry
-          from app.core.config import get_settings
+          from assay.registry.factory import get_registry
+          from assay.core.config import get_settings
           p = get_registry().get_production(get_settings().tracking.registered_model_name)
           print(p.version if p else '')
           ")
@@ -309,10 +309,10 @@ jobs:
       - name: Canary deploy
         id: deploy
         env:
-          FMOPS_AWS__ENABLED: "true"
-          FMOPS_AWS__S3_BUCKET: ${{ vars.ARTIFACT_BUCKET }}
-          FMOPS_AWS__SAGEMAKER_ROLE_ARN: ${{ vars.SAGEMAKER_ROLE_ARN }}
-          FMOPS_AWS__SAGEMAKER_TRAINING_IMAGE: ${{ vars.ECR_REGISTRY }}/inference:${{ needs.guard.outputs.image_tag }}
+          ASSAY_AWS__ENABLED: "true"
+          ASSAY_AWS__S3_BUCKET: ${{ vars.ARTIFACT_BUCKET }}
+          ASSAY_AWS__SAGEMAKER_ROLE_ARN: ${{ vars.SAGEMAKER_ROLE_ARN }}
+          ASSAY_AWS__SAGEMAKER_TRAINING_IMAGE: ${{ vars.ECR_REGISTRY }}/inference:${{ needs.guard.outputs.image_tag }}
         run: |
           python -m pipelines.deployment_pipeline \
             --strategy ${{ inputs.strategy || 'canary' }} \
@@ -338,11 +338,11 @@ jobs:
       - name: Roll back on failure
         if: failure() && steps.current.outputs.previous_version != ''
         env:
-          FMOPS_AWS__ENABLED: "true"
-          FMOPS_AWS__S3_BUCKET: ${{ vars.ARTIFACT_BUCKET }}
+          ASSAY_AWS__ENABLED: "true"
+          ASSAY_AWS__S3_BUCKET: ${{ vars.ARTIFACT_BUCKET }}
         run: |
           echo "::warning::deployment failed; rolling back to v${{ steps.current.outputs.previous_version }}"
-          python -m app.cli rollback \
+          python -m assay.cli rollback \
             --to-version ${{ steps.current.outputs.previous_version }} \
             --reason "automatic rollback: CD run ${{ github.run_id }} failed"
 

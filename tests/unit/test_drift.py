@@ -11,9 +11,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from app.core.exceptions import InsufficientDataError
-from app.data.generator import GenerationSpec, build_production_dataset, generate_dataset
-from app.monitoring.drift import (
+from assay.core.exceptions import InsufficientDataError
+from assay.data.generator import GenerationSpec, build_production_dataset, generate_dataset
+from assay.monitoring.drift import (
     DriftDetector,
     NativeDriftEngine,
     categorical_js_distance,
@@ -163,7 +163,7 @@ def test_detector_flags_drift_and_persists(
     assert report.n_reference == len(valid_frame)
     assert report.n_current == len(drifted_frame)
 
-    from app.monitoring.drift import recent_drift_reports
+    from assay.monitoring.drift import recent_drift_reports
 
     stored = recent_drift_reports("loan_default_classifier", limit=5)
     assert stored and stored[0]["id"] == report.id

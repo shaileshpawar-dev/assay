@@ -1,7 +1,7 @@
-# Prometheus scrape configuration for the local FMOps stack.
+# Prometheus scrape configuration for the local Assay stack.
 #
 # The API exposes /metrics in OpenMetrics text format. In AWS the same metrics
-# are additionally mirrored to CloudWatch (see app/aws/cloudwatch.py) for the
+# are additionally mirrored to CloudWatch (see assay/aws/cloudwatch.py) for the
 # subset that alarms are built on -- CloudWatch custom metrics are billed per
 # metric per month, so the platform does not blindly mirror everything.
 
@@ -9,20 +9,20 @@ global:
   scrape_interval: 15s
   evaluation_interval: 15s
   external_labels:
-    platform: fmops
+    platform: assay
     environment: development
 
 rule_files:
   - /etc/prometheus/alert_rules.yml
 
 scrape_configs:
-  - job_name: fmops-api
+  - job_name: assay-api
     metrics_path: /metrics
     scrape_interval: 10s
     static_configs:
       - targets: ["api:8000"]
         labels:
-          service: fmops-api
+          service: assay-api
           component: inference
 
   - job_name: prometheus
@@ -30,7 +30,7 @@ scrape_configs:
       - targets: ["localhost:9090"]
 
 # Alertmanager is not part of the local stack: the platform routes its own
-# alerts through app/monitoring/alerts.py (log, database, webhook, SNS), which
+# alerts through assay/monitoring/alerts.py (log, database, webhook, SNS), which
 # is what the drift and retraining paths already use. These Prometheus rules
 # exist so the same conditions are visible in Grafana and can drive an
 # Alertmanager in a real deployment.

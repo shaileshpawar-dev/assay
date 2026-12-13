@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from app.core.exceptions import LLMProviderError, PromptNotFoundError, SafetyViolationError
-from app.llmops.client import LLMClient
-from app.llmops.cost import CostCalculator, CostTracker
-from app.llmops.evaluation.scorers import (
+from assay.core.exceptions import LLMProviderError, PromptNotFoundError, SafetyViolationError
+from assay.llmops.client import LLMClient
+from assay.llmops.cost import CostCalculator, CostTracker
+from assay.llmops.evaluation.scorers import (
     CorrectnessScorer,
     FaithfulnessScorer,
     FormatValidityScorer,
@@ -15,13 +15,13 @@ from app.llmops.evaluation.scorers import (
     RelevanceScorer,
     composite_score,
 )
-from app.llmops.prompts.registry import PromptRegistry
-from app.llmops.providers.base import estimate_tokens
-from app.llmops.providers.factory import build_provider, provider_status
-from app.llmops.providers.mock import MockProvider
-from app.llmops.safety.checks import SafetyScreen, _luhn
-from app.llmops.token_tracking import TraceStore
-from app.schemas.llm import (
+from assay.llmops.prompts.registry import PromptRegistry
+from assay.llmops.providers.base import estimate_tokens
+from assay.llmops.providers.factory import build_provider, provider_status
+from assay.llmops.providers.mock import MockProvider
+from assay.llmops.safety.checks import SafetyScreen, _luhn
+from assay.llmops.token_tracking import TraceStore
+from assay.schemas.llm import (
     LLMEvalCase,
     LLMGenerateRequest,
     LLMRequest,

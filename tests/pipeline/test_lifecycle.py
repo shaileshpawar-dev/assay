@@ -19,14 +19,14 @@ from contextlib import contextmanager
 
 import pytest
 
-from app.core.exceptions import DataValidationError
-from app.schemas.common import (
+from assay.core.exceptions import DataValidationError
+from assay.schemas.common import (
     DeploymentStrategy,
     ModelStage,
     RetrainingStatus,
 )
-from app.schemas.deployment import DeploymentRequest
-from app.schemas.model import TrainingRequest
+from assay.schemas.deployment import DeploymentRequest
+from assay.schemas.model import TrainingRequest
 
 pytestmark = [pytest.mark.pipeline, pytest.mark.slow]
 
@@ -34,9 +34,9 @@ pytestmark = [pytest.mark.pipeline, pytest.mark.slow]
 @pytest.fixture
 def platform(clean_singletons, settings, registry, valid_frame, tmp_path):
     """A wired-up platform with an isolated dataset registry."""
-    import app.data.versioning as versioning
-    from app.data.versioning import DatasetRegistry
-    from app.deployment.manager import DeploymentManager
+    import assay.data.versioning as versioning
+    from assay.data.versioning import DatasetRegistry
+    from assay.deployment.manager import DeploymentManager
 
     datasets = DatasetRegistry(settings)
     datasets.manifest_path = tmp_path / "versions.json"
@@ -61,7 +61,7 @@ def platform(clean_singletons, settings, registry, valid_frame, tmp_path):
 
 
 def _train(platform, **kwargs):
-    from app.training.train import train_model
+    from assay.training.train import train_model
 
     payload = {"dataset_version": platform["dataset_version"], "tune": False}
     payload.update(kwargs)
@@ -84,7 +84,7 @@ def override(settings, section: str, **fields):
 
 
 def _promote(platform, run, compare=True):
-    from app.training.registry import register_and_promote
+    from assay.training.registry import register_and_promote
 
     return register_and_promote(
         run,
@@ -133,8 +133,8 @@ def test_training_run_is_fully_reproducible_on_paper(platform):
 
 
 def test_deployment_makes_the_model_servable(platform, sample_features):
-    from app.api.serving import PredictionService
-    from app.core.logging import new_request_id
+    from assay.api.serving import PredictionService
+    from assay.core.logging import new_request_id
 
     run = _train(platform)
     _promote(platform, run)
@@ -198,9 +198,9 @@ def test_pipeline_exit_code_2_means_rejected_not_broken(platform):
 # --------------------------------------------------------------------------- #
 def _send_traffic(platform, frame, label_fraction=0.0):
     """Score rows through the real serving path so the inference log fills."""
-    from app.api.serving import PredictionService
-    from app.core.logging import new_request_id
-    from app.monitoring.inference_log import get_inference_log
+    from assay.api.serving import PredictionService
+    from assay.core.logging import new_request_id
+    from assay.monitoring.inference_log import get_inference_log
 
     service = PredictionService(settings=platform["settings"], registry=platform["registry"])
     log = get_inference_log()
@@ -223,7 +223,7 @@ def _send_traffic(platform, frame, label_fraction=0.0):
 
 
 def test_drift_is_detected_from_production_traffic(platform, drifted_frame):
-    from app.monitoring.service import MonitoringService
+    from assay.monitoring.service import MonitoringService
 
     run = _train(platform)
     _promote(platform, run)
@@ -242,7 +242,7 @@ def test_drift_is_detected_from_production_traffic(platform, drifted_frame):
 
 
 def test_clean_traffic_does_not_trigger_drift(platform, valid_frame):
-    from app.monitoring.service import MonitoringService
+    from assay.monitoring.service import MonitoringService
 
     run = _train(platform)
     _promote(platform, run)
@@ -263,8 +263,8 @@ def test_clean_traffic_does_not_trigger_drift(platform, valid_frame):
 
 def test_drift_fires_the_retraining_trigger(platform, drifted_frame):
     """Drift plus labelled production rows: there is something new to learn from."""
-    from app.monitoring.service import MonitoringService
-    from app.retraining.trigger import evaluate_trigger
+    from assay.monitoring.service import MonitoringService
+    from assay.retraining.trigger import evaluate_trigger
 
     run = _train(platform)
     _promote(platform, run)
@@ -289,8 +289,8 @@ def test_drift_without_new_labels_does_not_retrain(platform, drifted_frame):
     correct drift. The platform used to paper over that by appending generated
     rows; now it says what is missing instead.
     """
-    from app.monitoring.service import MonitoringService
-    from app.retraining.trigger import evaluate_trigger
+    from assay.monitoring.service import MonitoringService
+    from assay.retraining.trigger import evaluate_trigger
 
     run = _train(platform)
     _promote(platform, run)
@@ -311,7 +311,7 @@ def test_drift_without_new_labels_does_not_retrain(platform, drifted_frame):
 
 
 def test_no_trigger_without_evidence(platform):
-    from app.retraining.trigger import evaluate_trigger
+    from assay.retraining.trigger import evaluate_trigger
 
     run = _train(platform)
     _promote(platform, run)
@@ -321,9 +321,9 @@ def test_no_trigger_without_evidence(platform):
 
 
 def test_cooldown_suppresses_repeat_triggers(platform, drifted_frame):
-    from app.monitoring.service import MonitoringService
-    from app.retraining.trigger import RetrainingTriggerEvaluator, get_event_store
-    from app.schemas.common import RetrainingTrigger
+    from assay.monitoring.service import MonitoringService
+    from assay.retraining.trigger import RetrainingTriggerEvaluator, get_event_store
+    from assay.schemas.common import RetrainingTrigger
 
     run = _train(platform)
     _promote(platform, run)
@@ -353,7 +353,7 @@ def test_worse_candidate_is_rejected_and_production_is_untouched(platform):
 
     A retrained model that does not beat production must never replace it.
     """
-    from app.retraining.pipeline import RetrainingPipeline
+    from assay.retraining.pipeline import RetrainingPipeline
 
     run = _train(platform)
     _promote(platform, run)
@@ -392,9 +392,9 @@ def test_better_candidate_is_promoted_and_deployed(platform, monkeypatch):
     instead, and is itself tested against real models in tests/e2e and
     tests/unit/test_holdout.py.
     """
-    import app.retraining.pipeline as pipeline_module
-    from app.retraining.pipeline import RetrainingPipeline
-    from app.training.approval import compare_to_production
+    import assay.retraining.pipeline as pipeline_module
+    from assay.retraining.pipeline import RetrainingPipeline
+    from assay.training.approval import compare_to_production
 
     run = _train(platform)
     _promote(platform, run)
@@ -442,7 +442,7 @@ def test_retraining_pipeline_entrypoint_exit_codes(platform):
 # Rollback
 # --------------------------------------------------------------------------- #
 def test_rollback_restores_the_previous_model_end_to_end(platform):
-    from app.api.serving import PredictionService
+    from assay.api.serving import PredictionService
 
     registry = platform["registry"]
     manager = platform["manager"]
@@ -498,9 +498,9 @@ def test_deployment_pipeline_smoke_test_and_health(platform):
 # Shadow
 # --------------------------------------------------------------------------- #
 def test_shadow_records_predictions_without_serving_them(platform, sample_features):
-    from app.api.serving import PredictionService
-    from app.core.logging import new_request_id
-    from app.monitoring.inference_log import get_inference_log
+    from assay.api.serving import PredictionService
+    from assay.core.logging import new_request_id
+    from assay.monitoring.inference_log import get_inference_log
 
     registry = platform["registry"]
     manager = platform["manager"]

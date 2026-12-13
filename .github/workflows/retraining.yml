@@ -3,7 +3,7 @@ name: Scheduled retraining
 # Manual retraining, from CI.
 #
 # Scheduled checks do not live here. The running service evaluates every
-# model's drift and retraining triggers itself on a timer (app/jobs/automation.py),
+# model's drift and retraining triggers itself on a timer (assay/jobs/automation.py),
 # against its own state. A workflow on a fresh runner has no state of its own:
 # it can only evaluate something when the deployment keeps its registry and
 # data in shared storage (S3 + a remote MLflow) and this repository is given
@@ -39,8 +39,8 @@ concurrency:
 
 env:
   PYTHON_VERSION: "3.12"
-  FMOPS_ENV: ${{ inputs.environment || 'staging' }}
-  FMOPS_LOG_FORMAT: json
+  ASSAY_ENV: ${{ inputs.environment || 'staging' }}
+  ASSAY_LOG_FORMAT: json
   AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
 
 permissions:
@@ -92,13 +92,13 @@ jobs:
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
-          role-session-name: fmops-retrain-check-${{ github.run_id }}
+          role-session-name: assay-retrain-check-${{ github.run_id }}
 
       - id: evaluate
         name: Would retraining fire?
         env:
-          FMOPS_AWS__ENABLED: ${{ steps.check.outputs.aws_configured }}
-          FMOPS_AWS__S3_BUCKET: ${{ vars.ARTIFACT_BUCKET }}
+          ASSAY_AWS__ENABLED: ${{ steps.check.outputs.aws_configured }}
+          ASSAY_AWS__S3_BUCKET: ${{ vars.ARTIFACT_BUCKET }}
         run: |
           set +e
           python -m pipelines.retraining_pipeline --check-only \
@@ -160,14 +160,14 @@ jobs:
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
-          role-session-name: fmops-retrain-${{ github.run_id }}
+          role-session-name: assay-retrain-${{ github.run_id }}
 
       - id: run
         name: Run the retraining pipeline
         env:
-          FMOPS_AWS__ENABLED: ${{ needs.check-triggers.outputs.aws_configured }}
-          FMOPS_AWS__S3_BUCKET: ${{ vars.ARTIFACT_BUCKET }}
-          FMOPS_AWS__SAGEMAKER_ROLE_ARN: ${{ vars.SAGEMAKER_ROLE_ARN }}
+          ASSAY_AWS__ENABLED: ${{ needs.check-triggers.outputs.aws_configured }}
+          ASSAY_AWS__S3_BUCKET: ${{ vars.ARTIFACT_BUCKET }}
+          ASSAY_AWS__SAGEMAKER_ROLE_ARN: ${{ vars.SAGEMAKER_ROLE_ARN }}
         run: |
           set +e
           python -m pipelines.retraining_pipeline \

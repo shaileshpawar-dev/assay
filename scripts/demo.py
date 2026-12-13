@@ -1,4 +1,4 @@
-"""The FMOps end-to-end demo.
+"""The Assay end-to-end demo.
 
 Runs the complete lifecycle in one command and narrates each decision:
 
@@ -29,10 +29,10 @@ if str(_ROOT) not in sys.path:
 import argparse
 import time
 
-from app.core.config import get_settings
-from app.core.logging import configure_from_settings, get_logger
+from assay.core.config import get_settings
+from assay.core.logging import configure_from_settings, get_logger
 
-logger = get_logger("fmops.demo")
+logger = get_logger("assay.demo")
 
 WIDTH = 78
 _STEP = 0
@@ -66,7 +66,7 @@ def run_demo(tune: bool = True) -> int:
 
     print()
     print("#" * WIDTH)
-    print("#  FMOps platform -- end-to-end lifecycle demo")
+    print("#  Assay platform -- end-to-end lifecycle demo")
     print(
         f"#  environment={settings.environment}  "
         f"registry={settings.tracking.registry_backend}  "
@@ -76,8 +76,8 @@ def run_demo(tune: bool = True) -> int:
 
     # ---------------------------------------------------------------- 1 --- #
     step("Generate and version the datasets")
-    from app.data.generator import bootstrap_sample_data
-    from app.data.versioning import get_dataset_registry
+    from assay.data.generator import bootstrap_sample_data
+    from assay.data.versioning import get_dataset_registry
 
     paths = bootstrap_sample_data()
     datasets = get_dataset_registry()
@@ -97,8 +97,8 @@ def run_demo(tune: bool = True) -> int:
 
     # ---------------------------------------------------------------- 2 --- #
     step("Data validation gate")
-    from app.core.exceptions import DataValidationError
-    from app.data.validation import validate_dataframe, validate_or_raise
+    from assay.core.exceptions import DataValidationError
+    from assay.data.validation import validate_dataframe, validate_or_raise
 
     good = datasets.load(record.version)
     report = validate_dataframe(good, settings.data.dataset_name, record.version)
@@ -121,8 +121,8 @@ def run_demo(tune: bool = True) -> int:
 
     # ---------------------------------------------------------------- 3 --- #
     step("Train, tune and evaluate")
-    from app.schemas.model import TrainingRequest
-    from app.training.train import train_model
+    from assay.schemas.model import TrainingRequest
+    from assay.training.train import train_model
 
     started = time.perf_counter()
     run = train_model(TrainingRequest(dataset_version=record.version, tune=tune))
@@ -149,8 +149,8 @@ def run_demo(tune: bool = True) -> int:
 
     # ---------------------------------------------------------------- 4 --- #
     step("Approval gate and promotion")
-    from app.registry.factory import get_registry
-    from app.training.registry import register_and_promote
+    from assay.registry.factory import get_registry
+    from assay.training.registry import register_and_promote
 
     registry = get_registry()
     outcome = register_and_promote(run, registry)
@@ -161,9 +161,9 @@ def run_demo(tune: bool = True) -> int:
 
     # ---------------------------------------------------------------- 5 --- #
     step("Deploy (blue/green)")
-    from app.deployment.manager import get_deployment_manager
-    from app.schemas.common import DeploymentStrategy
-    from app.schemas.deployment import DeploymentRequest
+    from assay.deployment.manager import get_deployment_manager
+    from assay.schemas.common import DeploymentStrategy
+    from assay.schemas.deployment import DeploymentRequest
 
     manager = get_deployment_manager()
     deployment = manager.deploy(
@@ -197,7 +197,7 @@ def run_demo(tune: bool = True) -> int:
 
     # ---------------------------------------------------------------- 7 --- #
     step("Monitor: drift scan on healthy traffic")
-    from app.monitoring.service import get_monitoring_service
+    from assay.monitoring.service import get_monitoring_service
 
     monitoring = get_monitoring_service()
     baseline_drift = monitoring.run_drift_scan()
@@ -240,7 +240,7 @@ def run_demo(tune: bool = True) -> int:
 
     # ---------------------------------------------------------------- 9 --- #
     step("Retraining trigger")
-    from app.retraining.trigger import evaluate_trigger
+    from assay.retraining.trigger import evaluate_trigger
 
     decision = evaluate_trigger()
     print(decision.render_text())
@@ -250,7 +250,7 @@ def run_demo(tune: bool = True) -> int:
 
     # --------------------------------------------------------------- 10 --- #
     step("Retrain and compare against production")
-    from app.retraining.pipeline import RetrainingPipeline
+    from assay.retraining.pipeline import RetrainingPipeline
 
     result = RetrainingPipeline().run(decision=decision)
     say(f"status          : {result.status.value}")
@@ -318,7 +318,7 @@ def run_demo(tune: bool = True) -> int:
     production = registry.get_production(model_name)
     say()
     say(f"registry production : v{production.version if production else '-'}")
-    from app.api.serving import get_prediction_service
+    from assay.api.serving import get_prediction_service
 
     serving_model, _variant = get_prediction_service().resolve_model()
     say(f"actually serving    : v{serving_model.version}")
@@ -329,11 +329,11 @@ def run_demo(tune: bool = True) -> int:
 
     # --------------------------------------------------------------- 13 --- #
     step("LLMOps: versioned prompts, tracing, evaluation, cost")
-    from app.llmops.client import get_llm_client
-    from app.llmops.cost import get_cost_tracker
-    from app.llmops.evaluation.runner import EvaluationRunner, compare
-    from app.llmops.prompts.registry import get_prompt_registry
-    from app.schemas.llm import LLMGenerateRequest
+    from assay.llmops.client import get_llm_client
+    from assay.llmops.cost import get_cost_tracker
+    from assay.llmops.evaluation.runner import EvaluationRunner, compare
+    from assay.llmops.prompts.registry import get_prompt_registry
+    from assay.schemas.llm import LLMGenerateRequest
 
     prompts = get_prompt_registry()
     say("prompt library:")
@@ -370,7 +370,7 @@ def run_demo(tune: bool = True) -> int:
 
     say()
     note("Blocking a prompt-injection attempt:")
-    from app.core.exceptions import SafetyViolationError
+    from assay.core.exceptions import SafetyViolationError
 
     try:
         get_llm_client().generate(
@@ -439,7 +439,7 @@ def run_demo(tune: bool = True) -> int:
 
     # --------------------------------------------------------------- 14 --- #
     step("Final platform state")
-    from app.cli import cmd_status
+    from assay.cli import cmd_status
 
     cmd_status(argparse.Namespace(json=False))
 
@@ -448,10 +448,10 @@ def run_demo(tune: bool = True) -> int:
     print("#  Demo complete.")
     print("#")
     print("#  Explore:")
-    print("#    fmops serve                    then open http://localhost:8000/dashboard")
+    print("#    assay serve                    then open http://localhost:8000/dashboard")
     print("#    make up                        the full stack with Prometheus + Grafana")
-    print("#    fmops models                   the registry and its stage history")
-    print("#    fmops drift list               the drift history")
+    print("#    assay models                   the registry and its stage history")
+    print("#    assay drift list               the drift history")
     print("#    curl localhost:8000/metrics    the Prometheus metrics")
     print("#" * WIDTH)
     print()
@@ -459,7 +459,7 @@ def run_demo(tune: bool = True) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="FMOps end-to-end demo")
+    parser = argparse.ArgumentParser(description="Assay end-to-end demo")
     parser.add_argument(
         "--no-tune", action="store_true", help="skip hyperparameter tuning (faster)"
     )

@@ -17,7 +17,7 @@ Problem type      inferred from dtype, cardinality and unique ratio
   ↓
 Candidates        from the installed algorithms, with reasons
   ↓
-Training          app.training.train.train_model, once per candidate
+Training          assay.training.train.train_model, once per candidate
   ↓
 Leaderboard       ranked by the configured primary metric
   ↓

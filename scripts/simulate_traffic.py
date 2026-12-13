@@ -4,7 +4,7 @@ This exists so the demo is honest: drift detection, canary evaluation and live
 performance all read the *real* inference log, so they need real requests to
 have happened. This script generates applications from the same generator the
 training data came from -- optionally with drift injected -- and scores them
-through :class:`~app.api.serving.PredictionService`, exactly as an HTTP request
+through :class:`~assay.api.serving.PredictionService`, exactly as an HTTP request
 would.
 
 ``--label-fraction`` submits ground-truth feedback for a share of the requests.
@@ -25,14 +25,14 @@ if str(_ROOT) not in sys.path:
 import argparse
 from typing import Any
 
-from app.api.serving import get_prediction_service
-from app.core.config import get_settings
-from app.core.logging import configure_from_settings, get_logger, new_request_id
-from app.core.utils import percentile
-from app.data.generator import DriftMode, build_production_dataset
-from app.monitoring.inference_log import get_inference_log
+from assay.api.serving import get_prediction_service
+from assay.core.config import get_settings
+from assay.core.logging import configure_from_settings, get_logger, new_request_id
+from assay.core.utils import percentile
+from assay.data.generator import DriftMode, build_production_dataset
+from assay.monitoring.inference_log import get_inference_log
 
-logger = get_logger("fmops.simulate")
+logger = get_logger("assay.simulate")
 
 
 def simulate(
@@ -82,7 +82,9 @@ def simulate(
 
         latencies.append(response.inference_latency_ms)
         predictions.append(response.prediction)
-        probabilities.append(response.probability)
+        # A model without predict_proba answers with a class only.
+        if response.probability is not None:
+            probabilities.append(response.probability)
         versions[response.model_version] = versions.get(response.model_version, 0) + 1
 
         # Ground truth arrives for a share of requests, mimicking a real

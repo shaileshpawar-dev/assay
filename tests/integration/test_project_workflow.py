@@ -44,7 +44,7 @@ def test_limits_endpoint_reports_the_cap_the_uploader_enforces(api_client):
     A client carrying its own copy of the constant is the classic way a UI ends
     up promising 25 MB while the server rejects at 10.
     """
-    from app.api.routes.datasets import MAX_PREVIEW_ROWS, MAX_UPLOAD_BYTES
+    from assay.api.routes.datasets import MAX_PREVIEW_ROWS, MAX_UPLOAD_BYTES
 
     response = api_client.get("/api/v1/datasets/limits")
     assert response.status_code == 200
@@ -180,7 +180,7 @@ def test_workflow_distinguishes_pending_manual_from_rejected(api_client):
     environment is configured. Collapsing that into "not eligible" tells the
     user a threshold failed when none did.
     """
-    from app.schemas.common import ApprovalDecision
+    from assay.schemas.common import ApprovalDecision
 
     assert ApprovalDecision.PENDING_MANUAL.value == "pending_manual"
 
@@ -196,7 +196,7 @@ def test_deployability_follows_the_stage_rule_the_api_enforces(api_client):
     the UI on the gate *decision* instead would both block a legitimate
     Staging deployment and imply a restriction the platform does not have.
     """
-    from app.deployment.manager import DEPLOYABLE_STAGES
+    from assay.deployment.manager import DEPLOYABLE_STAGES
 
     body = _console_source(api_client)
     for stage in DEPLOYABLE_STAGES:
@@ -214,7 +214,7 @@ def test_workflow_never_offers_a_gate_override(api_client):
     the trigger would not fire"; that is not a gate override and is not used
     here.)
     """
-    from app.schemas.deployment import DeploymentRequest
+    from assay.schemas.deployment import DeploymentRequest
 
     assert "force" not in DeploymentRequest.model_fields
 

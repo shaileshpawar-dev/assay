@@ -17,12 +17,12 @@
 # lifetime of that task.
 #
 #   docker build -f docker/demo-seed.Dockerfile \
-#     --build-arg API_IMAGE=fmops/api:local \
-#     --build-arg TRAINING_IMAGE=fmops/training:local \
-#     -t fmops/api:demo .
+#     --build-arg API_IMAGE=assay/api:local \
+#     --build-arg TRAINING_IMAGE=assay/training:local \
+#     -t assay/api:demo .
 
-ARG API_IMAGE=fmops/api:local
-ARG TRAINING_IMAGE=fmops/training:local
+ARG API_IMAGE=assay/api:local
+ARG TRAINING_IMAGE=assay/training:local
 
 FROM ${TRAINING_IMAGE} AS seed
 
@@ -30,20 +30,20 @@ WORKDIR /app
 
 # Local everything: the seed runs at build time with no AWS credentials and no
 # network access to any service. Explicit rather than relying on defaults.
-ENV FMOPS_ENV=development \
-    FMOPS_AWS__ENABLED=false \
-    FMOPS_TRACKING__BACKEND=local \
-    FMOPS_TRACKING__REGISTRY_BACKEND=local \
-    FMOPS_LLM__PROVIDER=mock \
-    FMOPS_LOG_FORMAT=console
+ENV ASSAY_ENV=development \
+    ASSAY_AWS__ENABLED=false \
+    ASSAY_TRACKING__BACKEND=local \
+    ASSAY_TRACKING__REGISTRY_BACKEND=local \
+    ASSAY_LLM__PROVIDER=mock \
+    ASSAY_LOG_FORMAT=console
 
-RUN python -m app.cli data generate \
- && python -m app.cli data validate \
+RUN python -m assay.cli data generate \
+ && python -m assay.cli data validate \
  && python -m pipelines.training_pipeline --promote \
  && python -m pipelines.deployment_pipeline --strategy direct \
- && python -m app.cli status
+ && python -m assay.cli status
 
 FROM ${API_IMAGE}
 
-COPY --from=seed --chown=fmops:fmops /app/artifacts /app/artifacts
-COPY --from=seed --chown=fmops:fmops /app/data /app/data
+COPY --from=seed --chown=assay:assay /app/artifacts /app/artifacts
+COPY --from=seed --chown=assay:assay /app/data /app/data

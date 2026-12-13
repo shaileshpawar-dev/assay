@@ -6,23 +6,23 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from app.core.exceptions import DependencyMissingError, ModelNotFoundError, TrainingError
-from app.data.preprocessing import (
+from assay.core.exceptions import DependencyMissingError, ModelNotFoundError, TrainingError
+from assay.data.preprocessing import (
     DERIVED_FEATURES,
     build_feature_pipeline,
     engineer_features,
     prepare_inference_frame,
     split_features_target,
 )
-from app.schemas.common import ModelStage
-from app.training.evaluate import (
+from assay.schemas.common import ModelStage
+from assay.training.evaluate import (
     compute_metrics,
     evaluate_model,
     measure_inference_latency,
     metrics_to_flat_dict,
     select_threshold,
 )
-from app.training.model_factory import (
+from assay.training.model_factory import (
     available_algorithms,
     build_estimator,
     normalise_params,

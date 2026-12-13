@@ -10,8 +10,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from app.core.config import DataConfig
-from app.core.signature import (
+from assay.core.config import DataConfig
+from assay.core.signature import (
     ModelSignature,
     SignatureError,
     build_signature,
@@ -119,7 +119,7 @@ def test_signature_round_trips_to_the_data_config_it_came_from():
 
 
 def test_reference_contract_keeps_encoding_labels_and_adds_display_names(settings):
-    from app.data.generator import GenerationSpec, generate_dataset
+    from assay.data.generator import GenerationSpec, generate_dataset
 
     frame = generate_dataset(GenerationSpec(n_rows=300, seed=5))
     sig = build_signature(frame, settings.data)

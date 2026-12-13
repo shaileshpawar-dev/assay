@@ -1,6 +1,6 @@
 name: CI
 
-# Continuous integration for the FMOps platform.
+# Continuous integration for the Assay platform.
 #
 # Lanes run in parallel and fail independently so a formatting nit does not hide
 # a failing pipeline test:
@@ -28,9 +28,9 @@ concurrency:
 
 env:
   PYTHON_VERSION: "3.12"
-  FMOPS_ENV: test
-  FMOPS_LOG_FORMAT: json
-  FMOPS_LOG_LEVEL: WARNING
+  ASSAY_ENV: test
+  ASSAY_LOG_FORMAT: json
+  ASSAY_LOG_LEVEL: WARNING
 
 permissions:
   contents: read
@@ -54,19 +54,19 @@ jobs:
           pip install -e ".[dev]"
 
       - name: Check formatting
-        run: black --check --diff app pipelines scripts tests
+        run: black --check --diff assay pipelines scripts tests
 
       - name: Lint
-        run: ruff check app pipelines scripts tests --output-format=github
+        run: ruff check assay pipelines scripts tests --output-format=github
 
       - name: Type check
         # Advisory, deliberately. The ML libraries are largely untyped and new
         # mypy releases routinely surface fresh findings in third-party stubs,
         # so a hard gate here fails on upstream changes rather than on ours.
-        # Baseline as of the readiness audit: `mypy app pipelines` reports
+        # Baseline as of the readiness audit: `mypy assay pipelines` reports
         # 0 errors across 105 source files. Any warning below is a regression
         # against that baseline, not accumulated debt.
-        run: mypy app pipelines || echo "::warning::mypy reported issues (advisory)"
+        run: mypy assay pipelines || echo "::warning::mypy reported issues (advisory)"
 
   security:
     name: Security checks
@@ -88,13 +88,13 @@ jobs:
           pip install -e ".[dev]"
 
       - name: Static analysis (bandit)
-        run: bandit -r app pipelines -c pyproject.toml -ll
+        run: bandit -r assay pipelines -c pyproject.toml -ll
 
       - name: Dependency vulnerability audit
         # Advisory: a new CVE in a transitive dependency should be visible
         # immediately but must not block an unrelated bugfix from merging.
         # Audit the declared dependency set. Auditing the environment
-        # instead makes pip-audit try to resolve fmops-platform itself on
+        # instead makes pip-audit try to resolve assay-ml itself on
         # PyPI, where it does not exist -- it then errors out and the `||`
         # swallows it, so nothing is ever actually audited.
         run: pip-audit -r requirements.txt --desc || echo "::warning::pip-audit found advisories"
@@ -135,10 +135,10 @@ jobs:
           pip install -e ".[dev]"
 
       - name: Unit tests
-        run: pytest tests/unit -v --cov=app --cov-report=xml --cov-report=term-missing
+        run: pytest tests/unit -v --cov=assay --cov-report=xml --cov-report=term-missing
 
       - name: Integration tests
-        run: pytest tests/integration -v --cov=app --cov-append --cov-report=xml
+        run: pytest tests/integration -v --cov=assay --cov-append --cov-report=xml
 
       - name: Upload coverage
         uses: actions/upload-artifact@v4
@@ -188,7 +188,7 @@ jobs:
       - name: Syntax-check every script
         run: |
           set -e
-          for f in $(find app/api/static/js -name '*.js'); do
+          for f in $(find assay/api/static/js -name '*.js'); do
             node --check "$f"
           done
 
@@ -197,7 +197,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      FMOPS_ENV: development
+      ASSAY_ENV: development
     steps:
       - uses: actions/checkout@v4
 
@@ -213,10 +213,10 @@ jobs:
 
       # Proves the documented commands actually work, not just the test suite.
       - name: Generate data
-        run: python -m app.cli data generate
+        run: python -m assay.cli data generate
 
       - name: Validate data
-        run: python -m app.cli data validate
+        run: python -m assay.cli data validate
 
       - name: Train and promote
         run: |
@@ -227,19 +227,19 @@ jobs:
         run: python -m pipelines.deployment_pipeline --strategy blue_green
 
       - name: Simulate traffic
-        run: python -m app.cli simulate --rows 300 --label-fraction 0.3
+        run: python -m assay.cli simulate --rows 300 --label-fraction 0.3
 
       - name: Drift scan on clean traffic
         run: |
-          python -m app.cli drift scan
+          python -m assay.cli drift scan
           echo "clean traffic scanned (exit $? -- 2 would mean drift detected)"
         continue-on-error: true
 
       - name: Simulate drifted traffic and confirm detection
         run: |
-          python -m app.cli simulate --rows 600 --drift severe --seed 555
+          python -m assay.cli simulate --rows 600 --drift severe --seed 555
           set +e
-          python -m app.cli drift scan
+          python -m assay.cli drift scan
           code=$?
           set -e
           if [ "$code" != "2" ]; then
@@ -251,7 +251,7 @@ jobs:
       - name: Retraining trigger fires
         run: |
           set +e
-          python -m app.cli retrain --check-only
+          python -m assay.cli retrain --check-only
           code=$?
           set -e
           if [ "$code" != "2" ]; then
@@ -262,14 +262,14 @@ jobs:
 
       - name: LLMOps smoke (mock provider, no API key)
         run: |
-          python -m app.cli llm prompts
-          python -m app.cli llm generate --prompt support_summarizer \
+          python -m assay.cli llm prompts
+          python -m assay.cli llm generate --prompt support_summarizer \
             --prompt-version 1.1.0 --var ticket_text="I was billed twice"
-          python -m app.cli llm eval --dataset support_triage --compare 1.0.0 1.1.0
-          python -m app.cli llm cost
+          python -m assay.cli llm eval --dataset support_triage --compare 1.0.0 1.1.0
+          python -m assay.cli llm cost
 
       - name: Platform status
-        run: python -m app.cli status
+        run: python -m assay.cli status
 
       - name: Upload run reports
         uses: actions/upload-artifact@v4
@@ -295,7 +295,7 @@ jobs:
           file: docker/api.Dockerfile
           push: false
           load: true
-          tags: fmops/api:ci
+          tags: assay/api:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -305,7 +305,7 @@ jobs:
           context: .
           file: docker/training.Dockerfile
           push: false
-          tags: fmops/training:ci
+          tags: assay/training:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -315,35 +315,49 @@ jobs:
           context: .
           file: docker/inference.Dockerfile
           push: false
-          tags: fmops/inference:ci
+          tags: assay/inference:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Container must not run as root
+      # The entrypoint starts as root only to fix ownership of mounted volumes,
+      # then execs the server under uid 10001 with gosu. What must never be
+      # root is the process that serves, so check PID 1 after the entrypoint
+      # has run -- not the image's default user.
+      - name: Serving process must not run as root
         run: |
-          user=$(docker run --rm --entrypoint sh fmops/api:ci -c 'id -u')
-          if [ "$user" = "0" ]; then
-            echo "::error::the API image runs as root"
+          docker run -d --name assay-uid -e ASSAY_ENV=development assay/api:ci
+          uid=""
+          # PID 1 is briefly the root entrypoint; wait until it has exec'd uvicorn.
+          for i in $(seq 1 30); do
+            cmd=$(docker exec assay-uid sh -c 'tr "\000" " " < /proc/1/cmdline' 2>/dev/null || true)
+            case "$cmd" in
+              *uvicorn*) uid=$(docker exec assay-uid awk '/^Uid:/{print $2}' /proc/1/status); break ;;
+            esac
+            sleep 1
+          done
+          docker rm -f assay-uid >/dev/null
+          if [ -z "$uid" ] || [ "$uid" = "0" ]; then
+            echo "::error::the API server runs as root (uid '${uid:-unknown}')"
             exit 1
           fi
-          echo "API image runs as uid $user"
+          echo "API server runs as uid $uid"
 
       - name: API image starts and answers /health/live
         run: |
-          docker run -d --name fmops-ci -p 8000:8000 \
-            -e FMOPS_ENV=development fmops/api:ci
+          docker run -d --name assay-ci -p 8000:8000 \
+            -e ASSAY_ENV=development assay/api:ci
           for i in $(seq 1 30); do
             if curl -fsS http://localhost:8000/health/live >/dev/null 2>&1; then
               echo "API is live"
               curl -s http://localhost:8000/health | head -c 500
-              docker rm -f fmops-ci
+              docker rm -f assay-ci
               exit 0
             fi
             sleep 2
           done
           echo "::error::the API image did not become live within 60s"
-          docker logs fmops-ci
-          docker rm -f fmops-ci
+          docker logs assay-ci
+          docker rm -f assay-ci
           exit 1
 
       # The scan is advisory (exit-code 0), so the scanner being unavailable --
@@ -353,7 +367,7 @@ jobs:
         uses: aquasecurity/trivy-action@v0.33.1
         continue-on-error: true
         with:
-          image-ref: fmops/api:ci
+          image-ref: assay/api:ci
           format: table
           severity: HIGH,CRITICAL
           exit-code: "0" # advisory; base-image CVEs should not block a merge

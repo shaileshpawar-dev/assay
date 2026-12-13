@@ -1,4 +1,4 @@
-# FMOps API / inference service.
+# Assay API / inference service.
 #
 # Multi-stage: the builder compiles wheels, the runtime carries none of the
 # build toolchain. The final image runs as a non-root user with a read-only
@@ -30,42 +30,42 @@ FROM python:3.12-slim-bookworm AS runtime
 # time: docker build --build-arg GIT_COMMIT=$(git rev-parse --short HEAD) ...
 ARG GIT_COMMIT=unknown
 
-LABEL org.opencontainers.image.title="fmops-api" \
-      org.opencontainers.image.description="FMOps platform API and inference service" \
-      org.opencontainers.image.source="https://github.com/shaileshpawar-dev/fmops-platform" \
+LABEL org.opencontainers.image.title="assay-api" \
+      org.opencontainers.image.description="Assay platform API and inference service" \
+      org.opencontainers.image.source="https://github.com/shaileshpawar-dev/assay" \
       org.opencontainers.image.revision="${GIT_COMMIT}" \
       org.opencontainers.image.licenses="MIT"
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PATH="/opt/venv/bin:$PATH" \
-    FMOPS_ENV=production \
-    FMOPS_LOG_FORMAT=json \
-    FMOPS_GIT_COMMIT=${GIT_COMMIT} \
-    FMOPS_SERVER__WORKERS=1
+    ASSAY_ENV=production \
+    ASSAY_LOG_FORMAT=json \
+    ASSAY_GIT_COMMIT=${GIT_COMMIT} \
+    ASSAY_SERVER__WORKERS=1
 
 # curl is used by the container HEALTHCHECK below; gosu drops privileges cleanly.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl gosu \
  && rm -rf /var/lib/apt/lists/* \
- && groupadd --gid 10001 fmops \
- && useradd --uid 10001 --gid fmops --create-home --shell /usr/sbin/nologin fmops
+ && groupadd --gid 10001 assay \
+ && useradd --uid 10001 --gid assay --create-home --shell /usr/sbin/nologin assay
 
 COPY --from=builder /opt/venv /opt/venv
 
 WORKDIR /app
-COPY --chown=fmops:fmops app/ ./app/
-COPY --chown=fmops:fmops pipelines/ ./pipelines/
-COPY --chown=fmops:fmops scripts/ ./scripts/
-COPY --chown=fmops:fmops configs/ ./configs/
-COPY --chown=fmops:fmops pyproject.toml README.md ./
+COPY --chown=assay:assay assay/ ./assay/
+COPY --chown=assay:assay pipelines/ ./pipelines/
+COPY --chown=assay:assay scripts/ ./scripts/
+COPY --chown=assay:assay configs/ ./configs/
+COPY --chown=assay:assay pyproject.toml README.md ./
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod 755 /usr/local/bin/entrypoint.sh
 
 # State directories the process genuinely writes to. Everything else stays
 # owned by root and unwritable by the runtime user.
 RUN mkdir -p /app/artifacts /app/data \
- && chown -R fmops:fmops /app/artifacts /app/data
+ && chown -R assay:assay /app/artifacts /app/data
 
 EXPOSE 8000
 
@@ -76,6 +76,6 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 
-# The worker count comes from FMOPS_SERVER__WORKERS like every other setting;
+# The worker count comes from ASSAY_SERVER__WORKERS like every other setting;
 # hard-coding it here used to override the configured value silently.
-CMD ["sh", "-c", "exec uvicorn app.api.main:app --host 0.0.0.0 --port 8000 --workers ${FMOPS_SERVER__WORKERS:-1} --no-access-log"]
+CMD ["sh", "-c", "exec uvicorn assay.api.main:app --host 0.0.0.0 --port 8000 --workers ${ASSAY_SERVER__WORKERS:-1} --no-access-log"]
