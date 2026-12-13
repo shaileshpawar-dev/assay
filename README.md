@@ -420,8 +420,14 @@ a graded canary that settles, and a worse one withdrawn on its grades. Add
 `--serve` to keep its console up. Its upstream and judge are stubs, so it shows
 Assay's behaviour and nothing about a model.
 
-Not yet evidenced: ESCI and MSLR-WEB10K fixtures, real judge models, GPU
-performance frontiers, Postgres/MinIO/Kubernetes, and a live LiteLLM proxy.
+With real models and people's grades (ESCI, English and Japanese), a 3B local
+judge reached a kappa of 0.23 and 0.27, so Assay does not let it gate, and a
+longer prompt was refused for being no better than a short one
+([judges](docs/judges.md#a-real-judge-on-real-labels)).
+`python -m scripts.gateway_live` checks Assay against a real LiteLLM.
+
+Not yet evidenced: a judge that may gate, MSLR-WEB10K fixtures, GPU
+performance frontiers, and Postgres/MinIO/Kubernetes.
 
 ## Limitations
 

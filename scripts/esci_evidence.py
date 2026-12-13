@@ -134,7 +134,7 @@ def main() -> int:
                     **calibration.as_dict(),
                     "unreadable": len(rows) - len(kept),
                     "seconds_per_item": (time.perf_counter() - began) / len(rows),
-                    "may_gate": calibration.kappa >= min_kappa,
+                    "may_gate": calibration.kappa_lower >= min_kappa,
                 }
                 print(
                     f"judge {locale}: kappa {calibration.kappa:.3f} on {len(kept)}", flush=True

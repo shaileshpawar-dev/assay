@@ -17,7 +17,7 @@ evidence is the per-item difference (`assay/golden/paired.py`).
 Checked by simulation (`tests/unit/test_paired_evaluation.py`): zero-effect
 candidates are promoted at most 5% of the time, effects 1.2x the MDE at least
 80%, and planted ranking variants promote and refuse as designed. The fixtures
-are synthetic; ESCI and MSLR-WEB10K need downloads and are not yet wired in.
+are synthetic; ESCI is used by `scripts/esci_evidence.py` only ([judges](judges.md)), MSLR-WEB10K not yet.
 
     assay eval paired candidate.jsonl incumbent.jsonl --scorer token_f1 \
         [--rule non_inferiority --margin 0.02] [--min-effect 0.01] [--items]
