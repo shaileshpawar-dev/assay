@@ -17,10 +17,11 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
-COPY requirements.txt ./
+COPY requirements.txt docker/constraints.txt ./
+ARG CONSTRAINTS=constraints.txt
 RUN python -m venv /opt/venv \
  && /opt/venv/bin/pip install --upgrade pip setuptools wheel \
- && /opt/venv/bin/pip install -r requirements.txt
+ && /opt/venv/bin/pip install -r requirements.txt -c "$CONSTRAINTS"
 
 FROM python:3.12-slim-bookworm AS runtime
 

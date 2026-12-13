@@ -94,23 +94,17 @@ def chain_unchained(conn: Connection) -> int:
 
     Events written before the chain existed get one when the database is
     upgraded; so does anything a pre-chain process wrote since. Returns how
-    many were chained. Runs in its own transaction.
+    many were chained. The caller holds the write transaction.
     """
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        rows = conn.execute(SELECT_UNCHAINED_SQL).fetchall()
-        if rows:
-            seq, prev = next_link(conn)
-            for row in rows:
-                event = dict(row)
-                event["seq"], event["prev_hash"] = seq, prev
-                event["hash"] = event_hash(event)
-                conn.execute(CHAIN_ROW_SQL, (seq, prev, event["hash"], row["id"]))
-                seq, prev = seq + 1, event["hash"]
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
-    conn.execute("COMMIT")
+    rows = conn.execute(SELECT_UNCHAINED_SQL).fetchall()
+    if rows:
+        seq, prev = next_link(conn)
+        for row in rows:
+            event = dict(row)
+            event["seq"], event["prev_hash"] = seq, prev
+            event["hash"] = event_hash(event)
+            conn.execute(CHAIN_ROW_SQL, (seq, prev, event["hash"], row["id"]))
+            seq, prev = seq + 1, event["hash"]
     return len(rows)
 
 

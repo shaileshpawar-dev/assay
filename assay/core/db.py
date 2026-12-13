@@ -636,8 +636,10 @@ class Database:
         return conn
 
     def _initialise(self) -> None:
-        with self._write_lock:
-            conn = self.connection
+        # One transaction, holding SQLite's own write lock: a server's worker
+        # processes open the file together, and the second must wait for the
+        # first to finish upgrading it, then find nothing left to do.
+        with self.transaction() as conn:
             for statement in (*SCHEMA_STATEMENTS, *PORTABLE_SCHEMA_STATEMENTS):
                 conn.execute(statement)
             added = self._migrate_columns(conn)
