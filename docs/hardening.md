@@ -5,6 +5,7 @@ Done locally: chaos scenarios with recovery times checked
 killed gateway; a corrupted artifact, the gateway down during promotions and
 an expired judge are covered by their own tests.
 
-Not done (needs downloads or a cloud account, each the user's call): Postgres
+Not done: Postgres
 with `FOR UPDATE SKIP LOCKED` claims, MinIO, kind and a Helm chart, an
-OpenTelemetry collector, Terraform for GCP. Compose remains the quick start.
+OpenTelemetry collector, Terraform for GCP. Compose remains the quick start. State is SQLite on one disk, so
+Assay runs as a single copy.

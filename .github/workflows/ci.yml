@@ -301,6 +301,16 @@ jobs:
       - name: Release control smoke (hallmarks, routes, a canary, invoke)
         run: python scripts/release_smoke.py
 
+      # The LiteLLM adapter against the fake gateway: the deployment a promote
+      # writes, a call through it, an edit put back, and the keys' scope.
+      - name: Gateway smoke (the fake LiteLLM)
+        run: python -m scripts.gateway_smoke
+
+      # The whole prompt loop on a real server: evaluation, a hallmark refused
+      # without one, a canary that settles and one withdrawn on its grades.
+      - name: Release demo (stub models)
+        run: python -m scripts.release_demo
+
       - name: Platform status
         run: python -m assay.cli status
 

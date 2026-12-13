@@ -31,7 +31,7 @@ from assay.core.exceptions import ConfigurationError, JudgeNotCalibratedError, U
 from assay.core.logging import get_logger
 from assay.core.utils import utcnow
 from assay.golden.judges import Complete, Judge, JudgeCalibrations, score
-from assay.llmops.online_eval import drift, sampled
+from assay.llmops.online_eval import drift, locale_of, sampled
 from assay.policy.active import active_policy
 from assay.policy.spec import OnlineRules
 from assay.registry.artifacts import ArtifactKind, ArtifactRepository
@@ -69,18 +69,11 @@ ROUTES_SQL = (
 # without end; cut short, its answer is unreadable and counted as such.
 MAX_TOKENS = 400
 
-_JAPANESE = re.compile(r"[぀-ヿ㐀-鿿]")
 _REFUSAL = re.compile(
     r"\bI(?:'m| am) (?:sorry|unable)|\bI can(?:'t|not) (?:help|assist|answer|provide)"
     r"|申し訳(?:ありません|ございません)|お答えできません|対応できません",
     re.IGNORECASE,
 )
-
-
-def locale_of(text: str) -> str:
-    """``ja`` for text with Japanese script in it, else ``en``: the two locales
-    Assay calibrates judges in."""
-    return "ja" if _JAPANESE.search(text) else "en"
 
 
 def _iso(moment: datetime) -> str:
