@@ -7,6 +7,7 @@ import numpy as np
 from assay.llmops.online_eval import (
     drift,
     hidden_label_experiment,
+    input_drift,
     online_delta,
     replay,
     sampled,
@@ -53,6 +54,25 @@ def test_a_locale_shift_raises_input_drift_and_a_stable_replay_raises_nothing():
     shifted = drift(reference, _stream(5, ja_share=0.9))
     assert stable.alerts == []
     assert "input" in shifted.alerts
+
+
+def test_a_moderate_locale_shift_is_noticed_and_chance_is_not():
+    """ESCI's searches (scripts/esci_replay.py) showed the old threshold miss a
+    move from 30% to 70% Japanese, which this replay's 16 queries had hidden."""
+    for seed in range(5):
+        reference = _stream(20 + seed)
+        assert drift(reference, _stream(40 + seed)).alerts == []
+        assert "language" in drift(reference, _stream(60 + seed, ja_share=0.5)).alerts
+
+
+def test_the_input_threshold_is_what_chance_gives():
+    """Windows dealt from one stream stay under it; a different stream does not."""
+    queries = [q["query"] for q in replay(1200, seed=11)]
+    other = [f"{q} refurbished" for q in queries[600:]]
+    shift, threshold = input_drift(queries[:600], queries[600:])
+    assert 0 < shift <= threshold
+    shift, threshold = input_drift(queries[:600], other)
+    assert shift > threshold
 
 
 def test_a_quality_drop_raises_judge_score_drift():

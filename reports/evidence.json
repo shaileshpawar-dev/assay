@@ -20,7 +20,8 @@
   "drift": {
     "stable_alerts": [],
     "locale_shift_alerts": [
-      "input"
+      "input",
+      "language"
     ]
   },
   "hidden_label_experiment": {

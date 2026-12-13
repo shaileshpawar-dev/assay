@@ -7,7 +7,7 @@
 | Judge kappa, en (95% CI) | 0.902 (0.876-0.923) |
 | Judge kappa, ja (95% CI) | 0.841 (0.805-0.869) |
 | Drift alerts on a stable replay | none |
-| Drift alerts on a locale shift | ['input'] |
+| Drift alerts on a locale shift | ['input', 'language'] |
 | Judge vs hidden-label decision agreement, 200 releases | 89.5% (84.5%-93.0%) |
 
 Inputs: seeded synthetic data; ESCI, MSLR-WEB10K and GPU runs are not included.

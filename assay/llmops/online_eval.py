@@ -8,7 +8,7 @@
   past it, a canary whose upper bound is below ``-tolerance`` is rolled back.
 - **Drift.** Judge score and output length by PSI; refusal rate by a
   two-proportion z test; inputs by the cosine shift of mean hashed character
-  trigram embeddings, judged against the reference's own split-half shifts,
+  trigram embeddings, judged against the shifts that chance alone gives,
   so a stable stream raises nothing.
 - **Replay and the hidden-label experiment.** A replay of labelled queries
   with the labels hidden, the locale mix shifted on demand; many simulated
@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from statistics import NormalDist
@@ -109,6 +110,15 @@ def rate_shift_p(ref_hits: int, ref_n: int, cur_hits: int, cur_n: int) -> float:
     return 2 * (1 - NormalDist().cdf(abs(z)))
 
 
+_JAPANESE = re.compile(r"[぀-ヿ㐀-鿿]")
+
+
+def locale_of(text: str) -> str:
+    """``ja`` for text with Japanese script in it, else ``en``: the two locales
+    Assay calibrates judges in."""
+    return "ja" if _JAPANESE.search(text) else "en"
+
+
 def embed(text: str, dims: int = 256) -> np.ndarray:
     vector = np.zeros(dims)
     padded = f"  {text.casefold()}  "
@@ -121,25 +131,34 @@ def embed(text: str, dims: int = 256) -> np.ndarray:
     return vector / norm if norm else vector
 
 
-def _shift(a: np.ndarray, b: np.ndarray) -> float:
-    ma, mb = a.mean(axis=0), b.mean(axis=0)
-    return float(1 - ma @ mb / (np.linalg.norm(ma) * np.linalg.norm(mb)))
+def _shift(a: np.ndarray, b: np.ndarray) -> Any:
+    """1 - cosine of two mean embeddings (or of rows of them, pair by pair)."""
+    dot = (a * b).sum(axis=-1)
+    return 1 - dot / (np.linalg.norm(a, axis=-1) * np.linalg.norm(b, axis=-1))
 
 
 def input_drift(
-    reference: Sequence[str], current: Sequence[str], *, splits: int = 50, seed: int = 0
+    reference: Sequence[str],
+    current: Sequence[str],
+    *,
+    permutations: int = 500,
+    seed: int = 0,
 ) -> tuple[float, float]:
     """(shift, threshold): the current stream's shift from the reference, and
-    the 99th percentile of the reference's own split-half shifts."""
-    ref = np.stack([embed(t) for t in reference])
-    cur = np.stack([embed(t) for t in current])
+    the largest shift seen when the two are shuffled together and dealt into
+    windows of the same sizes: what chance alone gives, about once in 500."""
+    pooled = np.stack([embed(t) for t in (*reference, *current)])
+    n, total = len(reference), len(pooled)
+    whole = pooled.sum(axis=0)
     rng = np.random.default_rng(seed)
-    own = []
-    for _ in range(splits):
-        order = rng.permutation(len(ref))
-        half = len(ref) // 2
-        own.append(_shift(ref[order[:half]], ref[order[half:]]))
-    return _shift(ref, cur), float(np.quantile(own, 0.99)) * 1.5
+    largest = 0.0
+    for start in range(0, permutations, 50):  # in blocks, to bound the memory
+        dealt = np.zeros((min(50, permutations - start), total))
+        for row in dealt:
+            row[rng.permutation(total)[:n]] = 1
+        first = dealt @ pooled
+        largest = max(largest, float(_shift(first, whole - first).max()))
+    return float(_shift(pooled[:n].sum(axis=0), pooled[n:].sum(axis=0))), largest
 
 
 @dataclass(frozen=True)
@@ -150,6 +169,7 @@ class DriftReport:
     refusal_p: float
     input_shift: float
     input_threshold: float
+    language_p: float
 
 
 def drift(
@@ -165,6 +185,10 @@ def drift(
         len(current["refusals"]),
     )
     shift, threshold = input_drift(reference["inputs"], current["inputs"])
+    ours, theirs = (
+        sum(locale_of(t) == "ja" for t in side["inputs"]) for side in (reference, current)
+    )
+    language_p = rate_shift_p(ours, len(reference["inputs"]), theirs, len(current["inputs"]))
     alerts = [
         name
         for name, fired in (
@@ -172,10 +196,11 @@ def drift(
             ("output_length", length_psi > psi_alert),
             ("refusal_rate", refusal_p < 0.001),
             ("input", shift > threshold),
+            ("language", language_p < 0.001),
         )
         if fired
     ]
-    return DriftReport(alerts, score_psi, length_psi, refusal_p, shift, threshold)
+    return DriftReport(alerts, score_psi, length_psi, refusal_p, shift, threshold, language_p)
 
 
 # --------------------------------------------------------------------------- #

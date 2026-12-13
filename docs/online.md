@@ -7,16 +7,34 @@
   nothing is decided under `min_sample` scored calls a side; past it, an upper
   bound below `-tolerance` rolls the canary back.
 - **Drift**: PSI on judge score and output length, a two-proportion z test on
-  the refusal rate, and the cosine shift of mean hashed-trigram input
-  embeddings against the reference's own split-half shifts.
+  the refusal rate and on the share of Japanese inputs, and the cosine shift of mean hashed-trigram input
+  embeddings against the largest of 500 random re-deals of the two windows.
 - **Replay** of labelled queries (English and Japanese) with labels hidden and
   the locale mix shifted on demand, and the **hidden-label experiment**: many
   simulated releases decided by a noisy judge and by the hidden labels, with
   the agreement rate and its Wilson 95% interval.
 
 Tested: a planted regression is rolled back at the 50% step, a locale shift
-raises input drift, a stable replay raises nothing. The replay queries are
-synthetic; ESCI-based replay is not done yet.
+raises drift, a stable replay raises nothing. Those queries are synthetic.
+
+**On real searches** (`scripts/esci_replay.py`): two windows of 600 calls drawn
+from ESCI's queries, 30% Japanese in the first, 200 pairs a row. Only the
+inputs are real; scores, lengths and refusals are held constant.
+
+| Japanese in the second window | Pairs that raised an alert (95% interval) |
+|---|---|
+| 30%, nothing changed | 0% (0 to 2%) |
+| 35% | 5% (3 to 9%) |
+| 40% | 58% (51 to 64%) |
+| 50% | 100% (98 to 100%) |
+| 70% and 90% | 100% (98 to 100%) |
+
+The first run of this replay failed: the detector missed a move from 30% to 70%
+Japanese every time. Its threshold came from halves of the reference, half the
+size of the windows compared and so noisier, and the synthetic replay hid it
+with only 16 different queries. The threshold is now a permutation test, and
+the share of Japanese is tested on its own. Numbers:
+[reports/esci_replay.json](../reports/esci_replay.json).
 
 ## Live calls
 

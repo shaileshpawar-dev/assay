@@ -189,7 +189,7 @@ def test_drift_on_a_route_raises_one_alert(client, released, db):  # noqa: F811
         "UPDATE llm_traces SET rendered_prompt = ? WHERE request_id LIKE 'd0.5-%'",
         ("請求書の税率が間違っています",),
     )
-    assert route_drift(ROUTE, db=db, now=now)["alerts"] == ["input"]
+    assert route_drift(ROUTE, db=db, now=now)["alerts"] == ["input", "language"]
     assert check_drift(db=db, now=now) == [ROUTE]
     check_drift(db=db, now=now)
     [row] = db.query("SELECT COUNT(*) AS n FROM alerts WHERE title LIKE 'LLM drift%'")

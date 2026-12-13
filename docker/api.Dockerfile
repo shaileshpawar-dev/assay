@@ -18,10 +18,11 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
-COPY requirements.txt ./
+COPY requirements.txt docker/constraints.txt ./
+ARG CONSTRAINTS=constraints.txt
 RUN python -m venv /opt/venv \
  && /opt/venv/bin/pip install --upgrade pip setuptools wheel \
- && /opt/venv/bin/pip install -r requirements.txt
+ && /opt/venv/bin/pip install -r requirements.txt -c "$CONSTRAINTS"
 
 # ---------------------------------------------------------------- runtime ---
 FROM python:3.12-slim-bookworm AS runtime
@@ -60,7 +61,10 @@ COPY --chown=assay:assay scripts/ ./scripts/
 COPY --chown=assay:assay configs/ ./configs/
 COPY --chown=assay:assay pyproject.toml README.md ./
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod 755 /usr/local/bin/entrypoint.sh
+# The `assay` command the documentation and error messages name.
+RUN chmod 755 /usr/local/bin/entrypoint.sh \
+ && printf '#!/bin/sh\nexec /opt/venv/bin/python -m assay.cli "$@"\n' > /usr/local/bin/assay \
+ && chmod 755 /usr/local/bin/assay
 
 # State directories the process genuinely writes to. Everything else stays
 # owned by root and unwritable by the runtime user.
