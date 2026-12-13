@@ -2,7 +2,8 @@
 
 - **Scope check.** Only Assay's service key may reach the governed models: a
   key whose models name the access group, a governed group (``assay/...``),
-  or no models at all (every model, as LiteLLM reads it) is a breach. Each
+  or no models at all (every model, as LiteLLM reads it), itself or through
+  its team, is a breach. Each
   breach is reported and audited as ``gateway.scope_breach``; Assay does not
   delete another team's key.
 - **Tag budgets.** Each prompt route's budget in the policy in force is
@@ -13,6 +14,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -22,6 +24,8 @@ from assay.gateway.litellm import GROUP_PREFIX
 
 DURATIONS = {"day": "1d", "week": "7d", "month": "30d"}
 ROUTE_TAG = "assay-route:"
+# What a key lists to reach whatever its team reaches.
+TEAM_MODELS = "all-team-models"
 
 
 @dataclass(frozen=True)
@@ -38,7 +42,12 @@ def _hash(key: str) -> str:
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
-def breaches(keys: list[dict[str, Any]], settings: Settings) -> list[Breach]:
+def breaches(
+    keys: list[dict[str, Any]],
+    settings: Settings,
+    teams: Mapping[str, list[str]] | None = None,
+) -> list[Breach]:
+    """``teams`` is each team's models: what a key with ``all-team-models`` has."""
     config = settings.gateway.litellm
     own = _hash(config.service_key.get_secret_value()) if config.service_key else None
     found: list[Breach] = []
@@ -47,6 +56,11 @@ def breaches(keys: list[dict[str, Any]], settings: Settings) -> list[Breach]:
         if token in (own, config.service_key and config.service_key.get_secret_value()):
             continue
         models = [m for m in key.get("models") or [] if isinstance(m, str)]
+        if TEAM_MODELS in models:
+            inherited = (teams or {}).get(str(key.get("team_id")), [])
+            models = [m for m in models if m != TEAM_MODELS] + inherited
+            # A team with no model list reaches every model, as a key does.
+            models = models if inherited else []
         reaches = next(
             (
                 m
@@ -69,7 +83,9 @@ def check_scope(
     from assay.core.db import get_database
 
     settings = settings or get_settings()
-    found = breaches(admin.keys(), settings)
+    keys = admin.keys()
+    inherits = any(TEAM_MODELS in (k.get("models") or []) for k in keys)
+    found = breaches(keys, settings, admin.teams() if inherits else None)
     if found:
         with get_database().transaction() as tx:
             for breach in found:

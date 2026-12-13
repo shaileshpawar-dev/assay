@@ -15,7 +15,8 @@ What it does:
 - **Keys.** The master key (the caller's, never generated) for admin calls;
   virtual keys from ``POST /key/generate`` with a model list (empty: every
   model, as LiteLLM reads it), an alias, metadata, a team and tags.
-  ``GET /key/info``, ``GET /key/list`` and ``POST /key/delete``. It keeps
+  ``GET /key/info``, ``GET /key/list`` (paged, 10 by default and 100 at
+  most), ``GET /team/list`` and ``POST /key/delete``. It keeps
   only a key's SHA-256 for lookups, as LiteLLM does, and the raw key only to
   hand it back once.
 - **Deployments.** ``POST /model/new``, ``GET /model/info`` (literal API keys
@@ -171,6 +172,8 @@ class FakeDeployment:
         key = params.get("api_key")
         if isinstance(key, str) and not key.startswith("os.environ/"):
             params["api_key"] = key[:2] + "*" * 8
+        # Switches LiteLLM adds to every deployment it reads back.
+        params = {"use_in_pass_through": False, "use_litellm_proxy": False, **params}
         return {
             "model_name": self.model_name,
             "litellm_params": params,
@@ -307,6 +310,8 @@ class FakeLiteLLM:
             raise ValueError("the fake needs a master key")
         self._master_token = hash_token(master_key)
         self.keys: dict[str, FakeKey] = {}  # by token
+        self.teams: dict[str, list[str]] = {}  # models by team id
+        self.carried: set[str] = set()  # every tag a call carried
         self.deployments: dict[str, FakeDeployment] = {}
         self.tags: dict[str, FakeTag] = {}
         self.guardrails = {
@@ -392,21 +397,35 @@ class FakeLiteLLM:
         if method == "GET" and path == "/key/list":
             full = request.url.params.get("return_full_object", "").lower() == "true"
             keys = list(self.keys.values())
-            listed: list[Any] = [k.view() for k in keys] if full else [k.token for k in keys]
+            page = int(request.url.params.get("page", "1"))
+            size = int(request.url.params.get("size", "10"))
+            if size > 100:
+                return _error(422, "FAKE: size is at most 100", "invalid_request")
+            shown = keys[(page - 1) * size : page * size]
+            listed: list[Any] = [k.view() for k in shown] if full else [k.token for k in shown]
             return _response(
                 200,
                 {
                     "keys": listed,
                     "total_count": len(keys),
-                    "current_page": 1,
-                    "total_pages": 1,
+                    "current_page": page,
+                    "total_pages": -(-len(keys) // size),
                 },
             )
+        if method == "GET" and path == "/team/list":
+            return _response(
+                200, [{"team_id": t, "models": models} for t, models in self.teams.items()]
+            )
+        if method == "GET" and path == "/v2/model/info":
+            data = [d.view() for d in self.deployments.values()]
+            return _response(200, {"data": data, "total_count": len(data)})
         if method == "POST" and path == "/key/delete":
             return self._key_delete(self._body(request))
         if method == "POST" and path == "/model/new":
             return self._model_new(self._body(request))
         if method == "GET" and path in ("/model/info", "/v1/model/info"):
+            if not self.deployments:  # as LiteLLM does, rather than an empty list
+                return _error(500, "FAKE: LLM Model List not loaded in", "internal_error")
             wanted = request.url.params.get("litellm_model_id")
             data = [
                 d.view() for d in self.deployments.values() if wanted is None or d.id == wanted
@@ -501,7 +520,12 @@ class FakeLiteLLM:
 
     def _tag(self, method: str, path: str, request: httpx.Request) -> httpx.Response:
         if method == "GET" and path == "/tag/list":
-            return _response(200, [t.view() for t in self.tags.values()])
+            budgeted = [
+                {"name": t.name, "litellm_budget_table": t.view()} for t in self.tags.values()
+            ]
+            # LiteLLM lists the tags calls carried beside the ones it was given.
+            carried = [{"name": n, "models": None} for n in self.carried if n not in self.tags]
+            return _response(200, budgeted + carried)
         if method != "POST":
             return _error(404, f"FAKE: no route {method} {path}", "not_found")
         body = self._body(request)
@@ -564,6 +588,11 @@ class FakeLiteLLM:
                 )
             deployment = group[0]
             tags = _call_tags(body, key)
+            self.carried.update(tags)
+            if not deployment.litellm_params.get("api_key"):
+                return _error(
+                    500, "FAKE: the api_key client option must be set", "AuthenticationError"
+                )
             now = self._clock()
             for name in tags:
                 tag = self.tags.get(name)

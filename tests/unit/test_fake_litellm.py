@@ -438,6 +438,7 @@ def test_the_fake_serves_over_http_and_streams_through():
                         "litellm_params": {
                             "model": "openai/stub-model",
                             "api_base": stub.base_url,
+                            "api_key": "not-needed",
                         },
                         "model_info": {"id": HALLMARK},
                     },

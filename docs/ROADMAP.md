@@ -91,7 +91,7 @@ Design: [gateway.md](gateway.md).
 - [x] A canary steps 10% → 50% → 100% under Assay's control, and is withdrawn on an injected error-rate breach and on an injected cost breach
 - [x] Budgets and guardrails come from the policy, and every policy written before Phase 3 keeps its digest
 - [ ] The controller writes one gateway deployment per hallmark, removes it after its traffic, and restores one edited behind its back
-- [ ] A direct call to a governed model group with a team key is refused, against a real LiteLLM proxy and not only the fake
+- [x] A direct call to a governed model group with a team key is refused, against a real LiteLLM proxy and not only the fake (`scripts/gateway_live.py`, LiteLLM v1.112.3)
 - [ ] Every new bypass-matrix row (B17–B21) has a passing named test
 - [ ] A local run, end to end, through the stub upstream (`scripts/gateway_smoke.py` in CI)
 

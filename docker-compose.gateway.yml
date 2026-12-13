@@ -1,0 +1,45 @@
+# The LiteLLM gateway on its own (docs/gateway.md, Running it), separate from
+# docker-compose.yml so it starts nothing else. `python -m scripts.gateway_live`
+# starts it with one-off keys, checks Assay against it, and removes it.
+#
+# Images are pinned by digest. LiteLLM 1.82.7 and 1.82.8 were malicious uploads
+# and are never used; check its security advisories before moving the pin.
+# The database is in memory: Assay writes the deployments again from its routes.
+
+name: assay-gateway
+
+services:
+  gateway-db:
+    image: postgres:16-alpine@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685
+    environment:
+      POSTGRES_USER: litellm
+      POSTGRES_DB: litellm
+      POSTGRES_PASSWORD: ${GATEWAY_DB_PASSWORD:?set GATEWAY_DB_PASSWORD}
+    tmpfs:
+      - /var/lib/postgresql/data
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U litellm"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  litellm:
+    # v1.112.3
+    image: ghcr.io/berriai/litellm@sha256:316c6ca078b508527a05db43293262aef49b13b1e018259c7628bfc9f5c25799
+    environment:
+      DATABASE_URL: postgresql://litellm:${GATEWAY_DB_PASSWORD}@gateway-db:5432/litellm
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY}
+      LITELLM_SALT_KEY: ${LITELLM_SALT_KEY:?set LITELLM_SALT_KEY}
+      STORE_MODEL_IN_DB: "True"
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-14000}:4000"
+    # On Linux; Docker Desktop resolves the name itself.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    mem_limit: 2g
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      gateway-db:
+        condition: service_healthy

@@ -442,23 +442,44 @@ faults -- still tell one hallmark's calls from another's.
 
 ### Running it
 
-A Compose profile `gateway` adds LiteLLM, PostgreSQL and Redis, each pinned
-by image digest. LiteLLM is pinned to a version checked against its
+`docker-compose.gateway.yml` is a Compose project of its own, so it never
+touches another stack: LiteLLM v1.112.3 and PostgreSQL, each pinned by image
+digest and published on loopback only. The version was checked against the
+advisories for LiteLLM and its
 [March 2026 security update](https://docs.litellm.ai/blog/security-update-march-2026):
-1.82.7 and 1.82.8 were malicious uploads and are never used. LiteLLM runs
-with `STORE_MODEL_IN_DB=True` so the controller can write deployments.
+1.82.7 and 1.82.8 were malicious uploads and are never used. (The image's
+cosign signature was not checked.) LiteLLM runs with
+`STORE_MODEL_IN_DB=True` so the controller can write deployments. There is
+no Redis: one LiteLLM instance shares its state with nobody.
 
-Until those images are pulled, the `litellm` adapter is tested against a
-**fake** (`assay/gateway/fake_litellm.py`): the subset of LiteLLM's admin and
-proxy API that Assay uses, with key scoping, tag budgets, the content filter
-and the response headers. It is labelled a fake everywhere it appears (each
-answer carries `x-assay-fake: litellm`), and a test that passes against it is
-not evidence about LiteLLM itself. It runs in-process as an httpx transport,
-or served for a local run with its master key from the environment
-(`ASSAY_FAKE_LITELLM_MASTER_KEY=... python -m assay.gateway.fake_litellm
---port 14000`). The same tests run against a real proxy when
-`ASSAY_GATEWAY_LIVE_URL` is set, and the key-scoping gate item is ticked only
-after they pass there.
+    python -m scripts.gateway_live
+
+starts it with one-off keys, runs Assay against it and stops it. It checks
+that a promote writes the deployment, that invoke streams through it with the
+hallmark header, B07, B17 and B18, and that a reconcile and a budget are
+written once and then left alone. It needs about 1.5 GB of memory, so CI does
+not run it.
+
+The test suite uses a **fake** (`assay/gateway/fake_litellm.py`): the subset
+of LiteLLM's admin and proxy API that Assay uses, with key scoping, tag
+budgets, the content filter and the response headers. It is labelled a fake
+everywhere it appears (each answer carries `x-assay-fake: litellm`), and a
+test that passes against it is not evidence about LiteLLM itself. The first
+live run showed why: Assay passed every test against the fake and failed
+against LiteLLM in six ways, all fixed, and the fake now behaves as LiteLLM
+does in each.
+
+| What LiteLLM does | What it broke |
+|---|---|
+| Lists keys in pages of 10 | The scope check read the first page: a key past it was never checked |
+| A key can take its models from its team (`all-team-models`) | The scope check took such a key for harmless |
+| Answers 500, not an empty list, when it holds no deployment | The first promote failed |
+| Refuses to call an upstream without a key, even one that takes none | Every call to a keyless endpoint failed |
+| Adds switches that are off to a deployment it reads back | Every reconcile "restored" every deployment, and audited an edit nobody made |
+| Lists tags that calls carried beside those with a budget, and holds the budget in a table of its own | Writing a route's budget failed |
+
+Not checked live: the content filter's patterns, and a budget refusing a
+call. B19 and B21 are closed by Assay's own checks, not the gateway's.
 
 ## Failure
 
@@ -503,8 +524,8 @@ Each step is a local commit with its tests.
 7. The `litellm` adapter and the fake: deployments per hallmark, metadata and
    tags, header ingestion, tag budgets, the content filter, keys and the
    scoping check, reconcile and its audit.
-8. The Compose profile pinned by digest, and the live tests, skipped unless
-   `ASSAY_GATEWAY_LIVE_URL` is set. Pulling the images is the user's call.
+8. The Compose file pinned by digest, and the live check
+   (`scripts/gateway_live.py`).
 9. Docs, the README, `scripts/gateway_smoke.py` in CI, and a local run.
 
 ## Tests
@@ -548,5 +569,6 @@ Under the `litellm` adapter Assay needs the gateway's admin key
   for `assay-route:<route>` (a month is 30 days there), a second line behind
   Assay's own check.
 
-`IGNORED_PARAMS` (keys LiteLLM adds when a deployment is read back) stays empty
-until the live test fills it.
+Comparing a deployment with what was written leaves out its key (read back
+masked) and switches that are off (LiteLLM adds them). Any other key Assay did
+not write, or a switch turned on, is an edit.

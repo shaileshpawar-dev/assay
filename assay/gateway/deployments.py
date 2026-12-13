@@ -59,10 +59,9 @@ MANAGED = "assay_managed"
 SPEC = "assay_spec"
 HALLMARK = "assay_hallmark"
 ROUTE = "assay_route"
-# Keys LiteLLM adds to a deployment's litellm_params when it reads one back,
-# and so are not taken for an edit. Empty until a live proxy shows otherwise
-# (step 8): until then any key Assay did not write is an edit.
-IGNORED_PARAMS: frozenset[str] = frozenset()
+# LiteLLM's OpenAI client refuses to call without a key, even an upstream that
+# takes none. This is what it sends then; it is no secret.
+NO_KEY = "not-needed"
 # Read back masked: written on every restore, never compared.
 UNCOMPARED_PARAMS = frozenset({"api_key"})
 TOKENS_PER_PRICE_UNIT = 1_000_000
@@ -139,7 +138,15 @@ def _assay_info(info: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _compared_params(params: Mapping[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in params.items() if k not in UNCOMPARED_PARAMS | IGNORED_PARAMS}
+    """What is compared: all but the masked key, and switches that are off.
+    LiteLLM adds those to every deployment it reads back
+    (``use_in_pass_through: false``, ...), so they are not taken for an edit;
+    one turned on, or any other key Assay did not write, is."""
+    return {
+        k: v
+        for k, v in params.items()
+        if k not in UNCOMPARED_PARAMS and v is not None and v is not False
+    }
 
 
 def spec_digest(model_name: str, params: Mapping[str, Any], info: Mapping[str, Any]) -> str:
@@ -208,6 +215,8 @@ def desired_spec(route: str, record: Any, weight: float, settings: Settings) -> 
                 endpoint=endpoint_name,
             )
         params["api_key"] = f"os.environ/{endpoint.gateway_key_env}"
+    else:
+        params["api_key"] = NO_KEY
     input_rate, output_rate, priced = CostCalculator(settings).price_for(model)
     if priced:
         params["input_cost_per_token"] = input_rate / TOKENS_PER_PRICE_UNIT
@@ -220,7 +229,7 @@ def desired_spec(route: str, record: Any, weight: float, settings: Settings) -> 
         "assay_endpoint": endpoint_name,
         "assay_weight": float(weight),
     }
-    if "api_key" in params:
+    if endpoint.api_key is not None:
         info["assay_key_env"] = endpoint.gateway_key_env
     group = model_group(route, record.id)
     info[SPEC] = spec_digest(group, params, info)

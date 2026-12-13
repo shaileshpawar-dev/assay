@@ -640,6 +640,30 @@ def test_b18_a_key_granted_governed_models_outside_assay_is_reported(
     assert event["outcome"] == "failure"
 
 
+def test_no_key_hides_past_the_first_page_or_behind_its_team(
+    prompt_route, settings, monkeypatch, db
+):
+    """The gateway lists keys in pages, and a key can take its models from its
+    team: both were found against a real LiteLLM (scripts/gateway_live.py)."""
+    from assay.gateway.governance import check_scope
+
+    fake, deployments = _fake_gateway(settings, monkeypatch)
+    for i in range(250):
+        fake.add_key("sk-" + f"team-{i}-" + "t" * 12, alias=f"team-{i}", models=["other"])
+    fake.teams = {"in": ["assay-governed"], "out": ["other"], "open": []}
+    for team in fake.teams:
+        fake.add_key(
+            "sk-" + f"{team}-" + "k" * 12,
+            alias=f"via-{team}",
+            models=["all-team-models"],
+            team_id=team,
+        )
+
+    found = {b.alias: b.reaches for b in check_scope(deployments.admin, settings)}
+
+    assert found == {"via-in": "assay-governed", "via-open": "every model"}
+
+
 # --------------------------------------------------------------------------- #
 # B05: the judge (Phase 5, docs/judges.md)
 # --------------------------------------------------------------------------- #
