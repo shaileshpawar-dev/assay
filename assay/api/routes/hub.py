@@ -189,3 +189,10 @@ def licence_exception(body: LicenceExceptionRequest, http: Request) -> dict[str,
     return importer.record_licence_exception(
         body.source, body.kind, body.ref, body.reason, request_actor(http)
     )
+
+
+@router.get("/zoo", summary="The Assay Zoo: ready-to-use models and what each holds now")
+def zoo() -> dict[str, Any]:
+    from assay.hub.zoo import zoo_status
+
+    return zoo_status()

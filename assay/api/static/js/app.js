@@ -21,7 +21,8 @@ const NAV = [
       ["deployments","Deployments","deploy"], ["jobs","Jobs","clock"],
       ["incidents","Incidents","bell"] ] },
   { group:"Build", items:[
-      ["hub","Model & Data Hub","search"], ["datasets","Datasets","database"], ["training","Training","sliders"],
+      ["hub","Model & Data Hub","search"], ["zoo","Assay Zoo","box"],
+      ["datasets","Datasets","database"], ["training","Training","sliders"],
       ["automl","AutoML","chip"], ["experiments","Experiments","beaker"] ] },
   { group:"Serve", items:[
       ["routes","Routes","route"], ["predict","Predict","target"] ] },

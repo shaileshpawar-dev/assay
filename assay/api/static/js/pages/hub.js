@@ -219,3 +219,53 @@ async function hubImportDetail(id){
       <span class="mono">${esc(x.licence_exception_id)}</span>.</div>` : "";
   return head + notes + exc + ds + files + refused;
 }
+
+/* Assay Zoo -- ready-to-use models, rebuilt from zoo/zoo.yaml by a committed
+ * script and served only under a production hallmark, like any other model.
+ *
+ *   #/zoo            every zoo model, by domain
+ */
+const ZOO_STATE = {
+  serving:   ["serving", "ok"],
+  trained:   ["trained, not approved", "warn"],
+  not_built: ["not built", "mute"],
+};
+
+PAGES.zoo = {
+  title: "Assay Zoo",
+  intro: "Ready-to-use models trained on openly licensed datasets. Each one passed the same gate as "
+       + "any model built here and serves only under a valid production hallmark. Rebuild them all with "
+       + "python -m scripts.build_zoo.",
+  async render(){
+    const r = await loadAll({ zoo:"/api/v1/hub/zoo" }, 15000);
+    return sect(r.zoo, z => {
+      const c = z.counts || {};
+      const kpis = `<div class="grid g4" style="margin-bottom:14px">
+        ${kpi("Models", int(z.models.length), "in zoo/zoo.yaml")}
+        ${kpi("Serving", int(c.serving || 0), "under a production hallmark")}
+        ${kpi("Not approved", int(c.trained || 0), "trained; the gate refused or awaits approval")}
+        ${kpi("Domains", int(z.domains.length), esc(z.domains.join(", ")))}</div>`;
+      const groups = z.domains.map(domain => {
+        const rows = z.models.filter(m => m.domain === domain);
+        return card(domain.charAt(0).toUpperCase() + domain.slice(1), table([
+          { label:"Model", sort:m => m.title, render:m => `<b>${esc(m.title)}</b>
+              <div class="dim" style="font-size:11.5px">${esc(m.description)}</div>
+              <div class="mono dim" style="font-size:11px">${esc(m.name)}</div>` },
+          { label:"State", sort:m => m.state, render:m => { const s = ZOO_STATE[m.state] || [m.state, "mute"];
+              return badge(s[0], s[1], m.state === "serving"); } },
+          { label:"ROC AUC", num:true, sort:m => ((m.model || {}).metrics || {}).roc_auc || 0,
+            render:m => num(((m.model || {}).metrics || {}).roc_auc, 3) },
+          { label:"F1", num:true, render:m => num(((m.model || {}).metrics || {}).f1, 3) },
+          { label:"Algorithm", render:m => m.model ? `<span class="mono">${esc(m.model.algorithm || "-")}</span>
+              <span class="dim">v${int(m.model.version)}</span>` : NA },
+          { label:"Data", render:m => `<a href="#/hub?kind=dataset&source=${esc(m.source)}&q=${encodeURIComponent(m.ref)}">${esc(m.source)} ${esc(m.ref)}</a>` },
+          { label:"", render:m => m.state === "serving"
+              ? `<a class="btn sm pri" href="#/predict?model=${encodeURIComponent(m.name)}">Try it</a>
+                 <a class="btn sm" href="#/models/${encodeURIComponent(m.name)}">Evidence</a>`
+              : m.model ? `<a class="btn sm" href="#/models/${encodeURIComponent(m.name)}">Why not</a>` : "" },
+        ], rows, { id:`zoo-${domain}`, empty:"" }), { flush:true, sub:`${rows.length} model(s)` });
+      }).join("");
+      return kpis + groups;
+    }, "zoo");
+  },
+};

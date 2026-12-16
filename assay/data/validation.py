@@ -31,6 +31,7 @@ import pandas as pd
 from assay.core.config import DataConfig, Settings, ValidationConfig, get_settings
 from assay.core.exceptions import DataValidationError, DependencyMissingError
 from assay.core.logging import get_logger
+from assay.core.signature import stringify_label
 from assay.core.utils import safe_float
 from assay.schemas.common import ValidationSeverity
 from assay.schemas.data import ExpectationResult, ValidationReport
@@ -107,7 +108,12 @@ def dataset_contract(frame: pd.DataFrame, settings: Settings | None = None) -> D
     reference = settings.data
     if set(reference.feature_columns + [reference.target_column]) <= set(frame.columns):
         return reference
-    numeric = [str(c) for c in frame.columns if pd.api.types.is_numeric_dtype(frame[c])]
+    # Booleans are categories here, as the AutoML profiler treats them.
+    numeric = [
+        str(c)
+        for c in frame.columns
+        if pd.api.types.is_numeric_dtype(frame[c]) and not pd.api.types.is_bool_dtype(frame[c])
+    ]
     categorical = [str(c) for c in frame.columns if str(c) not in numeric]
     return reference.model_copy(
         update={
@@ -397,7 +403,9 @@ class NativeValidationEngine(ValidationEngine):
         for name, spec in schema.items():
             if name not in frame or not spec.allowed_values:
                 continue
-            observed = set(frame[name].dropna().astype(str).unique())
+            # The same text form training and serving use: a boolean reads
+            # 'true', never Python's 'True'.
+            observed = {stringify_label(v) for v in frame[name].dropna().unique()}
             unexpected = sorted(observed - set(spec.allowed_values))
             results.append(
                 ExpectationResult(
@@ -470,7 +478,7 @@ class NativeValidationEngine(ValidationEngine):
             # Named classes ("yes"/"no"): encode through the recorded labels.
             # Anything outside them is a failed binary check, not a coercion.
             mapping = {str(labels[0]): 0, str(labels[1]): 1}
-            series = frame[target].dropna().map(lambda v: mapping.get(str(v), -1))
+            series = frame[target].dropna().map(lambda v: mapping.get(stringify_label(v), -1))
         else:
             series = pd.to_numeric(frame[target], errors="coerce").dropna()
         if series.empty:
@@ -710,7 +718,9 @@ def _summarise(frame: pd.DataFrame, data_config: DataConfig) -> dict[str, Any]:
             "missing_fraction": round(float(series.isna().mean()), 5),
             "n_unique": int(series.nunique(dropna=True)),
         }
-        if pd.api.types.is_numeric_dtype(series):
+        # A boolean column counts as numeric to pandas, but numpy cannot take
+        # its percentiles; it is summarised by its counts instead.
+        if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
             clean = series.dropna()
             if not clean.empty:
                 info.update(

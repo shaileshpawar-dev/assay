@@ -357,7 +357,7 @@ def build_profile(
     for column in cfg.numeric_features:
         if column not in frame:
             continue
-        series = pd.to_numeric(frame[column], errors="coerce").dropna()
+        series = pd.to_numeric(frame[column], errors="coerce").dropna().astype(float)
         if series.empty:
             continue
         numeric[column] = {

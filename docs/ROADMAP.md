@@ -113,10 +113,10 @@ runs on the user's own free Kaggle GPU quota.
 
 | Phase | Outcome | Gate | Status |
 |---|---|---|---|
-| 10 | Catalogue and safe import: one search over Hugging Face, Kaggle and OpenML; licence classes and exceptions; safe formats only; caps on size, files and archive expansion; tabular imports registered as datasets | A pickle file, a zip bomb, a path-escaping archive and an unlicensed import are all refused by named tests; a live search and import from each keyless source succeed | In progress |
-| 11 | Assay Zoo: about 25 hallmarked models across 6–8 domains (tabular and ONNX text/image) and about 5 small fine-tuned LLMs in GGUF | Every zoo model reproduces from a committed script and serves only under a hallmark | Not started |
+| 10 | Catalogue and safe import: one search over Hugging Face, Kaggle and OpenML; licence classes and exceptions; safe formats only; caps on size, files and archive expansion; tabular imports registered as datasets | A pickle file, a zip bomb, a path-escaping archive and an unlicensed import are all refused by named tests; a live search and import from each keyless source succeed | Done; Kaggle is tested against a fake network only, as it needs the user's own key ([hub](hub.md)) |
+| 11 | Assay Zoo: tabular models across 8 domains, built through the public API from a committed manifest | Every zoo model reproduces from a committed script and serves only under a hallmark; the gate's refusals stay visible | Done for tabular models ([zoo](zoo.md), [report](../reports/zoo.json)); ONNX and GGUF entries follow Phase 13 |
 | 12 | Train and fine-tune: AutoML on any imported table; LoRA fine-tuning sent to the user's Kaggle GPU, brought back and evaluated | A fine-tune that scores worse than its base model is refused | Not started |
-| 13 | Use and download: prediction API for ML and ONNX, gateway to Ollama for GGUF, downloadable packages with a model card, licence and evidence | A downloaded package verifies against its hallmark | Not started |
+| 13 | Use and download: prediction API for ML and ONNX, gateway to Ollama for GGUF, downloadable packages with a model card, licence and evidence; ONNX text/image models and about 5 small GGUF LLMs join the zoo | A downloaded package verifies against its hallmark | Not started |
 | 14 | Monitor anywhere: per-model dashboards, data-quality reports, LLM traces, and a small SDK for models run outside Assay | Drift in a model run outside Assay raises an alert | Not started |
 
 ## Out of scope

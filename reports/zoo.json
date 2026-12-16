@@ -1,0 +1,491 @@
+{
+  "serving": 19,
+  "total": 24,
+  "models": [
+    {
+      "name": "zoo-diabetes",
+      "domain": "health",
+      "ref": "37",
+      "import_id": "imp-aa957767cc824636",
+      "licence": "Public",
+      "dataset_version": "v1-0f0f5c0b",
+      "version": 2,
+      "algorithm": "random_forest",
+      "positive_label": "tested_positive",
+      "metrics": {
+        "roc_auc": 0.8293,
+        "f1": 0.6122,
+        "accuracy": 0.7532
+      },
+      "hallmark_id": "hm_61545839bbc94407b8004ed8b77eb43e",
+      "seconds": 16.9,
+      "outcome": "serving"
+    },
+    {
+      "name": "zoo-breast-cancer",
+      "domain": "health",
+      "ref": "1510",
+      "import_id": "imp-6de23f49a993458d",
+      "licence": "Public",
+      "dataset_version": "v1-2667b335",
+      "version": 2,
+      "algorithm": "random_forest",
+      "positive_label": null,
+      "metrics": {
+        "roc_auc": 0.997,
+        "f1": 0.9512,
+        "accuracy": 0.9649
+      },
+      "hallmark_id": "hm_da5bfe1f021242038f3a035b815f45b7",
+      "seconds": 14.8,
+      "outcome": "serving"
+    },
+    {
+      "name": "zoo-liver-disease",
+      "domain": "health",
+      "ref": "1480",
+      "import_id": "imp-0eb3f404cf1a48c4",
+      "licence": "Public",
+      "dataset_version": "v2-4c95f880",
+      "imported_version": "v1-919a59ce",
+      "rows_dropped": 13,
+      "version": 2,
+      "algorithm": "random_forest",
+      "positive_label": null,
+      "metrics": {
+        "roc_auc": 0.7505,
+        "f1": 0.5517,
+        "accuracy": 0.6579
+      },
+      "refused_checks": [
+        "f1"
+      ],
+      "outcome": "stopped_at_gate",
+      "reason": "failed gate checks: f1"
+    },
+    {
+      "name": "zoo-blood-donation",
+      "domain": "health",
+      "ref": "1464",
+      "import_id": "imp-a772811345b54ae3",
+      "licence": "Public",
+      "dataset_version": "v2-a4641113",
+      "imported_version": "v1-d1093d4e",
+      "rows_dropped": 215,
+      "version": 2,
+      "algorithm": "random_forest",
+      "positive_label": null,
+      "metrics": {
+        "roc_auc": 0.7779,
+        "f1": 0.6,
+        "accuracy": 0.7383
+      },
+      "hallmark_id": "hm_8fb4f71f8d2d421b820164da9d9256f2",
+      "seconds": 21.2,
+      "outcome": "serving"
+    },
+    {
+      "name": "zoo-eye-state",
+      "domain": "health",
+      "ref": "1471",
+      "import_id": "imp-7c08084b18974fbc",
+      "licence": "Public",
+      "dataset_version": "v1-a349b1c1",
+      "version": 1,
+      "algorithm": "hist_gradient_boosting",
+      "positive_label": null,
+      "metrics": {
+        "roc_auc": 0.9657,
+        "f1": 0.8889,
+        "accuracy": 0.9015
+      },
+      "hallmark_id": "hm_8c3571f697ca418888da93e9e8a706e6",
+      "seconds": 18.8,
+      "outcome": "serving"
+    },
+    {
+      "name": "zoo-credit-risk",
+      "domain": "finance",
+      "ref": "31",
+      "import_id": "imp-103d6b6a00074697",
+      "licence": "Public",
+      "dataset_version": "v1-b6e24c2a",
+      "version": 2,
+      "algorithm": "random_forest",
+      "positive_label": "bad",
+      "metrics": {
+        "roc_auc": 0.799,
+        "f1": 0.5922,
+        "accuracy": 0.635
+      },
+      "refused_checks": [
+        "f1"
+      ],
+      "outcome": "stopped_at_gate",
+      "reason": "failed gate checks: f1"
+    },
+    {
+      "name": "zoo-credit-approval",
+      "domain": "finance",
+      "ref": "40981",
+      "import_id": "imp-a96ecf4cd2e94fb8",
+      "licence": "Public",
+      "dataset_version": "v1-d226fc78",
+      "version": 1,
+      "algorithm": "hist_gradient_boosting",
+      "positive_label": null,
+      "metrics": {
+        "roc_auc": 0.9265,
+        "f1": 0.8333,
+        "accuracy": 0.8406
+      },
+      "hallmark_id": "hm_587e0fbf1b804e63b9843c4d45f695ae",
+      "seconds": 12.9,
+      "outcome": "serving"
+    },
+    {
+      "name": "zoo-bank-marketing",
+      "domain": "finance",
+      "ref": "1461",
+      "import_id": "imp-99f8f6ed1fa54506",
+      "licence": "Public",
+      "dataset_version": "v1-5e329495",
+      "version": 1,
+      "algorithm": "hist_gradient_boosting",
+      "positive_label": null,
+      "metrics": {
+        "roc_auc": 0.9309,
+        "f1": 0.6287,
+        "accuracy": 0.8968
+      },
+      "hallmark_id": "hm_f8ec91ad040b485aab89bafd4f9266f6",
+      "seconds": 19.0,
+      "outcome": "serving"
+    },
+    {
+      "name": "zoo-income",
+      "domain": "finance",
+      "ref": "1590",
+      "import_id": "imp-b88fbad1cc904241",
+      "licence": "Public",
+      "dataset_version": "v2-98a4724d",
+      "imported_version": "v1-1b9a499f",
+      "rows_dropped": 3620,
+      "version": 1,
+      "algorithm": "hist_gradient_boosting",
+      "positive_label": ">50K",
+      "metrics": {
+        "roc_auc": 0.9236,
+        "f1": 0.7211,
+        "accuracy": 0.8483
+      },
+      "hallmark_id": "hm_ec0d298b534242528f27c440f0e63511",
+      "seconds": 21.4,
+      "outcome": "serving"
+    },
+    {
+      "name": "zoo-telecom-churn",
+      "domain": "customers",
+      "ref": "40701",
+      "import_id": "imp-a8a1f078e8914aa1",
+      "licence": "public",
+      "dataset_version": "v1-de033098",
+      "version": 1,
+      "algorithm": "hist_gradient_boosting",
+      "positive_label": null,
+      "metrics": {
+        "roc_auc": 0.9263,
+        "f1": 0.8278,
+        "accuracy": 0.953
+      },
+      "hallmark_id": "hm_ce5b53ac2d224aab835d3607ff45a4b9",
+      "seconds": 13.3,
+      "outcome": "serving"
+    },
+    {
+      "name": "zoo-telco-churn",
+      "domain": "customers",
+      "ref": "42178",
+      "import_id": "imp-e535bf7ff866430d",
+      "licence": "Public",
+      "dataset_version": "v1-4cd901ef",
+      "version": 1,
+      "algorithm": "hist_gradient_boosting",
+      "positive_label": "Yes",
+      "metrics": {
+        "roc_auc": 0.8288,
+        "f1": 0.6082,
+        "accuracy": 0.7559
+      },
+      "hallmark_id": "hm_3ecea33c46224de199c71867c89e2128",
+      "seconds": 39.1,
+      "outcome": "serving"
+    },
+    {
+      "name": "zoo-spam",
+      "domain": "security",
+      "ref": "44",
+      "import_id": "imp-38196a147fda405b",
+      "licence": "Public",
+      "dataset_version": "v2-5f8ab1c6",
+      "imported_version": "v1-13f687be",
+      "rows_dropped": 391,
+      "version": 1,
+      "algorithm": "hist_gradient_boosting",
+      "positive_label": null,
+      "metrics": {
+        "roc_auc": 0.9882,
+        "f1": 0.9341,
+        "accuracy": 0.9477
+      },
+      "hallmark_id": "hm_20d8a8c56f264cc3b32df3f17701e9fb",
+      "seconds": 17.2,
+      "outcome": "serving"
+    },
+    {
+      "name": "zoo-phishing",
+      "domain": "security",
+      "ref": "4534",
+      "import_id": "imp-13051a1e163c40cf",
+      "licence": "Public",
+      "dataset_version": "v2-662de37d",
+      "imported_version": "v1-a4b16abb",
+      "rows_dropped": 5206,
+      "version": 1,
+      "algorithm": "hist_gradient_boosting",
+      "positive_label": null,
+      "metrics": {
+        "roc_auc": 0.9919,
+        "f1": 0.9442,
+        "accuracy": 0.9453
+      },
+      "hallmark_id": "hm_bbb76ab6f8834d2ebf904f15adc25d92",
+      "seconds": 19.5,
+      "outcome": "serving"
+    },
+    {
+      "name": "zoo-banknote",
+      "domain": "security",
+      "ref": "1462",
+      "import_id": "imp-5d2186500dc74315",
+      "licence": "Public",
+      "dataset_version": "v1-d5692470",
+      "version": 1,
+      "algorithm": "hist_gradient_boosting",
+      "positive_label": null,
+      "metrics": {
+        "roc_auc": 1.0,
+        "f1": 0.9959,
+        "accuracy": 0.9964
+      },
+      "hallmark_id": "hm_0e90fd2787ec46059bf9d6aaf997a6e2",
+      "seconds": 13.0,
+      "outcome": "serving"
+    },
+    {
+      "name": "zoo-defects-kc1",
+      "domain": "software",
+      "ref": "1067",
+      "import_id": "imp-f0d1f762d30a40ed",
+      "licence": "Public",
+      "dataset_version": "v2-49ab48a5",
+      "imported_version": "v1-cc82a6b8",
+      "rows_dropped": 897,
+      "version": 2,
+      "algorithm": "random_forest",
+      "positive_label": null,
+      "metrics": {
+        "roc_auc": 0.6048,
+        "f1": 0.4388,
+        "accuracy": 0.5473
+      },
+      "refused_checks": [
+        "f1",
+        "roc_auc"
+      ],
+      "outcome": "stopped_at_gate",
+      "reason": "failed gate checks: f1, roc_auc"
+    },
+    {
+      "name": "zoo-defects-pc1",
+      "domain": "software",
+      "ref": "1068",
+      "import_id": "imp-3499aea4747e43b6",
+      "licence": "Public",
+      "dataset_version": "v2-87023cf2",
+      "imported_version": "v1-10824a1b",
+      "rows_dropped": 155,
+      "version": 2,
+      "algorithm": "random_forest",
+      "positive_label": null,
+      "metrics": {
+        "roc_auc": 0.8555,
+        "f1": 0.4255,
+        "accuracy": 0.8586
+      },
+      "refused_checks": [
+        "f1"
+      ],
+      "outcome": "stopped_at_gate",
+      "reason": "failed gate checks: f1"
+    },
+    {
+      "name": "zoo-electricity-price",
+      "domain": "energy",
+      "ref": "151",
+      "import_id": "imp-3451cf1297cf433d",
+      "licence": "Public",
+      "dataset_version": "v1-a9cc4bfe",
+      "version": 1,
+      "algorithm": "hist_gradient_boosting",
+      "positive_label": null,
+      "metrics": {
+        "roc_auc": 0.9523,
+        "f1": 0.8592,
+        "accuracy": 0.8784
+      },
+      "hallmark_id": "hm_189e00a490d04048aa682257717a17fa",
+      "seconds": 19.2,
+      "outcome": "serving"
+    },
+    {
+      "name": "zoo-diseased-trees",
+      "domain": "energy",
+      "ref": "40983",
+      "import_id": "imp-5ecef5cc05dc4fa2",
+      "licence": "Public",
+      "dataset_version": "v1-77a1c529",
+      "version": 2,
+      "algorithm": "random_forest",
+      "positive_label": null,
+      "metrics": {
+        "roc_auc": 0.9896,
+        "f1": 0.7627,
+        "accuracy": 0.9711
+      },
+      "hallmark_id": "hm_8b699bd0c99c4c209ebbedc40c5f02fe",
+      "seconds": 12.9,
+      "outcome": "serving"
+    },
+    {
+      "name": "zoo-gamma-telescope",
+      "domain": "science",
+      "ref": "1120",
+      "import_id": "imp-7255bd8de68243fd",
+      "licence": "Public",
+      "dataset_version": "v1-dfbc0df9",
+      "version": 1,
+      "algorithm": "hist_gradient_boosting",
+      "positive_label": null,
+      "metrics": {
+        "roc_auc": 0.9385,
+        "f1": 0.8328,
+        "accuracy": 0.8841
+      },
+      "hallmark_id": "hm_6f0356b4b956447b9b4e90a55f98567f",
+      "seconds": 16.8,
+      "outcome": "serving"
+    },
+    {
+      "name": "zoo-biodegradable",
+      "domain": "science",
+      "ref": "1494",
+      "import_id": "imp-c6147facde8944b3",
+      "licence": "Public",
+      "dataset_version": "v1-6f7ffcfc",
+      "version": 1,
+      "algorithm": "hist_gradient_boosting",
+      "positive_label": null,
+      "metrics": {
+        "roc_auc": 0.9412,
+        "f1": 0.7831,
+        "accuracy": 0.8294
+      },
+      "hallmark_id": "hm_d51e2c8bc6934f60b2d02b14304695b7",
+      "seconds": 14.9,
+      "outcome": "serving"
+    },
+    {
+      "name": "zoo-phoneme",
+      "domain": "science",
+      "ref": "1489",
+      "import_id": "imp-8f9256353fa1441b",
+      "licence": "Public",
+      "dataset_version": "v1-c6e4a8da",
+      "version": 2,
+      "algorithm": "random_forest",
+      "positive_label": null,
+      "metrics": {
+        "roc_auc": 0.9321,
+        "f1": 0.7922,
+        "accuracy": 0.8723
+      },
+      "hallmark_id": "hm_fb922464e8834e0da365210e372adbbe",
+      "seconds": 13.1,
+      "outcome": "serving"
+    },
+    {
+      "name": "zoo-chess-endgame",
+      "domain": "games",
+      "ref": "3",
+      "import_id": "imp-17f2334aa99a44a0",
+      "licence": "Public",
+      "dataset_version": "v1-98bbf1a7",
+      "version": 1,
+      "algorithm": "hist_gradient_boosting",
+      "positive_label": "won",
+      "metrics": {
+        "roc_auc": 0.9991,
+        "f1": 0.9925,
+        "accuracy": 0.9922
+      },
+      "hallmark_id": "hm_c949107f3f2b404babc168dc3e6030b6",
+      "seconds": 19.0,
+      "outcome": "serving"
+    },
+    {
+      "name": "zoo-defects-pc4",
+      "domain": "software",
+      "ref": "1049",
+      "import_id": "imp-f3e28603f69e42ee",
+      "licence": "Public",
+      "dataset_version": "v2-e7a1d066",
+      "imported_version": "v1-1d4e4675",
+      "rows_dropped": 114,
+      "version": 2,
+      "algorithm": "random_forest",
+      "positive_label": null,
+      "metrics": {
+        "roc_auc": 0.9453,
+        "f1": 0.6216,
+        "accuracy": 0.8959
+      },
+      "hallmark_id": "hm_b1e1a403eaca4c60a90329d1d6fa649a",
+      "seconds": 15.2,
+      "outcome": "serving"
+    },
+    {
+      "name": "zoo-defects-pc3",
+      "domain": "software",
+      "ref": "1050",
+      "import_id": "imp-6c66bb028f4e4ab0",
+      "licence": "Public",
+      "dataset_version": "v2-5a694485",
+      "imported_version": "v1-bcb3bf1f",
+      "rows_dropped": 124,
+      "version": 1,
+      "algorithm": "hist_gradient_boosting",
+      "positive_label": null,
+      "metrics": {
+        "roc_auc": 0.7496,
+        "f1": 0.3415,
+        "accuracy": 0.8125
+      },
+      "refused_checks": [
+        "f1"
+      ],
+      "outcome": "stopped_at_gate",
+      "reason": "failed gate checks: f1"
+    }
+  ]
+}
