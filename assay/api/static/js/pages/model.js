@@ -246,6 +246,8 @@ async function modelDetail(name, version){
       ${!prodMark && stageMark && live && live.state === "live" && !serving && String(live.shadow_version) !== String(v.version)
         ? `<button class="btn" data-deploy="${esc(String(v.version))}" data-stage="Staging"
          data-name="${esc(name)}">${icon("deploy",14)} Shadow v${esc(String(v.version))}</button>` : ""}
+      <a class="btn" href="/api/v1/models/${encodeURIComponent(name)}/versions/${encodeURIComponent(String(v.version))}/package"
+         download title="The model file, its model card and its hallmark, with verify.py to check them offline">${icon("download",14)} Download package</a>
       <a class="btn" href="${mhref(name)}">All versions</a>
     </div>
     <div id="actionout"></div>

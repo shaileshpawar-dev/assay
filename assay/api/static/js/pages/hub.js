@@ -233,9 +233,10 @@ const ZOO_STATE = {
 
 PAGES.zoo = {
   title: "Assay Zoo",
-  intro: "Ready-to-use models trained on openly licensed datasets. Each one passed the same gate as "
-       + "any model built here and serves only under a valid production hallmark. Rebuild them all with "
-       + "python -m scripts.build_zoo.",
+  intro: "Ready-to-use models: tabular models trained here on openly licensed datasets, and pretrained "
+       + "ONNX text models evaluated here on data they were not trained on. Each one passed the same gate "
+       + "as any model built here and serves only under a valid production hallmark. Rebuild them all "
+       + "with python -m scripts.build_zoo.",
   async render(){
     const r = await loadAll({ zoo:"/api/v1/hub/zoo" }, 15000);
     return sect(r.zoo, z => {
@@ -250,15 +251,18 @@ PAGES.zoo = {
         return card(domain.charAt(0).toUpperCase() + domain.slice(1), table([
           { label:"Model", sort:m => m.title, render:m => `<b>${esc(m.title)}</b>
               <div class="dim" style="font-size:11.5px">${esc(m.description)}</div>
-              <div class="mono dim" style="font-size:11px">${esc(m.name)}</div>` },
+              <div class="mono dim" style="font-size:11px">${esc(m.name)}</div>
+              ${m.caveat ? `<div class="dim" style="font-size:11px;margin-top:3px">Caveat: ${esc(m.caveat)}</div>` : ""}` },
           { label:"State", sort:m => m.state, render:m => { const s = ZOO_STATE[m.state] || [m.state, "mute"];
               return badge(s[0], s[1], m.state === "serving"); } },
           { label:"ROC AUC", num:true, sort:m => ((m.model || {}).metrics || {}).roc_auc || 0,
             render:m => num(((m.model || {}).metrics || {}).roc_auc, 3) },
           { label:"F1", num:true, render:m => num(((m.model || {}).metrics || {}).f1, 3) },
-          { label:"Algorithm", render:m => m.model ? `<span class="mono">${esc(m.model.algorithm || "-")}</span>
+          { label:"Algorithm", render:m => m.kind === "onnx_text" && !m.model
+              ? `<span class="mono">onnx:${esc(m.model_ref)}</span>` : m.model ? `<span class="mono">${esc(m.model.algorithm || "-")}</span>
               <span class="dim">v${int(m.model.version)}</span>` : NA },
-          { label:"Data", render:m => `<a href="#/hub?kind=dataset&source=${esc(m.source)}&q=${encodeURIComponent(m.ref)}">${esc(m.source)} ${esc(m.ref)}</a>` },
+          { label:"Data", render:m => (m.model_ref ? `<div class="dim" style="font-size:11px">evaluated on</div>` : "")
+              + `<a href="#/hub?kind=dataset&source=${esc(m.source)}&q=${encodeURIComponent(m.ref)}">${esc(m.source)} ${esc(m.ref)}</a>` },
           { label:"", render:m => m.state === "serving"
               ? `<a class="btn sm pri" href="#/predict?model=${encodeURIComponent(m.name)}">Try it</a>
                  <a class="btn sm" href="#/models/${encodeURIComponent(m.name)}">Evidence</a>`

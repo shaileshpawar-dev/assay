@@ -26,7 +26,15 @@ from assay.core.signature import MODEL_NAME_PATTERN
 ZOO_FILE = PROJECT_ROOT / "zoo" / "zoo.yaml"
 
 Domain = Literal[
-    "health", "finance", "customers", "security", "software", "energy", "science", "games"
+    "health",
+    "finance",
+    "customers",
+    "security",
+    "software",
+    "energy",
+    "science",
+    "games",
+    "language",
 ]
 
 
@@ -35,9 +43,22 @@ class ZooManifestError(AssayError):
     http_status = 500
 
 
+class HubModelRef(BaseModel):
+    """A pretrained model to import, at whatever revision is current at build time."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: Literal["huggingface"] = "huggingface"
+    ref: str = Field(min_length=3, max_length=200)
+    include: list[str] = Field(default_factory=list, max_length=20)
+
+
 class ZooEntry(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    # tabular: AutoML trains on the dataset. onnx_text: a pretrained ONNX
+    # model is imported and evaluated on the dataset, never trained on it.
+    kind: Literal["tabular", "onnx_text"] = "tabular"
     name: str = Field(pattern=MODEL_NAME_PATTERN.pattern)
     domain: Domain
     title: str = Field(min_length=3, max_length=80)
@@ -52,6 +73,37 @@ class ZooEntry(BaseModel):
     # duplicate rows and/or rows with missing values, for datasets the
     # validation gate refuses as imported.
     clean: list[Literal["duplicates", "missing"]] = Field(default_factory=list)
+    # Which files of the dataset to import (glob patterns), e.g. only a test split.
+    include: list[str] = Field(default_factory=list, max_length=20)
+    # onnx_text only.
+    model: HubModelRef | None = None
+    text_column: str | None = Field(default=None, max_length=128)
+    model_label: str | None = Field(default=None, max_length=64)
+    display_labels: list[str] | None = Field(default=None, min_length=2, max_length=2)
+    sample: int = Field(default=1000, ge=100, le=20000)
+    # Choose the threshold on this many rows outside the evaluation sample;
+    # 0 keeps 0.5. From the import's table named by ``calibration_table``
+    # when set, else from the evaluation table's other rows.
+    calibration: int = Field(default=0, ge=0, le=20000)
+    # When an import registers several tables, the one whose name ends with
+    # this (e.g. "test") is evaluated on.
+    table: str | None = Field(default=None, max_length=64)
+    calibration_table: str | None = Field(default=None, max_length=64)
+    # What is known about overlap between the model's training data and the
+    # evaluation data, shown beside the scores.
+    caveat: str | None = Field(default=None, max_length=300)
+
+    def model_post_init(self, __context: Any) -> None:
+        if self.kind == "onnx_text":
+            missing = [
+                f
+                for f in ("model", "text_column", "positive_label")
+                if getattr(self, f) is None
+            ]
+            if missing:
+                raise ValueError(f"{self.name}: an onnx_text entry needs {missing}")
+        elif self.model is not None or self.text_column is not None:
+            raise ValueError(f"{self.name}: model and text_column are for onnx_text entries")
 
 
 class ZooManifest(BaseModel):
@@ -87,7 +139,9 @@ def entry_status(entry: ZooEntry) -> dict[str, Any]:
     from assay.registry.factory import get_registry
     from assay.release.hallmarks import get_hallmark_store
 
-    body: dict[str, Any] = {**entry.model_dump(), "state": "not_built"}
+    body: dict[str, Any] = {**entry.model_dump(exclude={"model"}), "state": "not_built"}
+    if entry.model is not None:
+        body["model_ref"] = entry.model.ref
     registry = get_registry()
     try:
         versions = registry.list_versions(entry.name)

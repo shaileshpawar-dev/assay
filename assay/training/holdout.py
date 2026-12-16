@@ -52,6 +52,22 @@ def split_for(version: ModelVersion, settings: Settings) -> tuple[pd.DataFrame, 
 
     if not version.dataset_version:
         return None
+    params = version.params or {}
+    if params.get("pretrained") and params.get("text_column"):
+        # A pretrained model trained on nothing here: its exam is the recorded
+        # evaluation sample, and it has no training rows to exclude.
+        from assay.hub.evaluate import evaluation_sample
+
+        x_eval, y_eval, _, _ = evaluation_sample(
+            version.dataset_version,
+            params["text_column"],
+            params["target"],
+            params["positive_label"],
+            int(params["sample"]),
+            int(params["seed"]),
+        )
+        y_series = pd.Series(y_eval, index=x_eval.index)
+        return x_eval.iloc[:0], x_eval, y_series.iloc[:0], y_series
     cfg = data_config_for(version, settings)
     frame = get_dataset_registry().load(version.dataset_version)
     features, target = split_features_target(frame, cfg)

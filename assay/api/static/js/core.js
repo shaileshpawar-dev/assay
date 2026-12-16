@@ -857,6 +857,7 @@ const ICON_PATHS = {
   stop:      "M7 7h10v10H7z",
   seal:      "M12 3a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM9 14.2 7.5 21l4.5-2.6 4.5 2.6-1.5-6.8M9.6 9l1.7 1.7 3.1-3.1",
   route:     "M6 21V9a3 3 0 0 1 3-3h9M15 3l3 3-3 3M6 13a3 3 0 0 0 3 3h9M15 13l3 3-3 3",
+  download:  "M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19h14",
 };
 
 /* 16px default: it sits on the cap height of 13px UI text without optical

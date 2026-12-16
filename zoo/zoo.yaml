@@ -1,7 +1,8 @@
 # The Assay Zoo: ready-to-use models, each rebuilt from this file by
 # `python -m scripts.build_zoo` and served only under a hallmark (docs/zoo.md).
 #
-# Every dataset is from OpenML and openly licensed. A model's positive class
+# Every dataset and model is openly licensed: tabular data from OpenML,
+# text models and their evaluation data from Hugging Face. A model's positive class
 # is the rarer class unless `positive_label` names it. `clean` trains on a
 # derived version without duplicate or incomplete rows, linked to the import;
 # `tune` runs a hyperparameter search per candidate.
@@ -200,3 +201,64 @@ models:
     ref: "1050"
     target: c
     clean: [duplicates]
+
+  # -------------------------------------------------------------- language
+  # Pretrained ONNX text classifiers from Hugging Face. Each is evaluated
+  # here on labelled data it was not trained on, as far as its card says,
+  # then gated like any trained model. Nothing is fine-tuned. `calibration`
+  # chooses the threshold on that many other rows, never evaluated on.
+  - name: zoo-review-sentiment
+    kind: onnx_text
+    domain: language
+    title: Review sentiment
+    description: Whether a product review is positive. DistilBERT fine-tuned on film reviews (SST-2), checked on Amazon reviews.
+    model:
+      ref: distilbert/distilbert-base-uncased-finetuned-sst-2-english
+      include: ["onnx/*"]
+    source: huggingface
+    ref: fancyzhx/amazon_polarity
+    include: ["amazon_polarity/test-*"]
+    text_column: content
+    target: label
+    positive_label: "1"
+    model_label: POSITIVE
+    display_labels: [negative, positive]
+    caveat: Out of domain on purpose; the model was trained on film reviews, not products.
+  - name: zoo-toxic-comments
+    kind: onnx_text
+    domain: language
+    title: Toxic comments
+    description: Whether an online comment is toxic. A small quantised MiniLM trained on Jigsaw comments.
+    model:
+      ref: minuva/MiniLMv2-toxic-jigsaw-onnx
+    source: huggingface
+    ref: mteb/toxic_conversations_50k
+    include: ["test.jsonl"]
+    text_column: text
+    target: label
+    positive_label: "1"
+    model_label: toxic
+    display_labels: [not toxic, toxic]
+    calibration: 1000
+    caveat: Both come from Jigsaw competitions (2018 training, 2019 evaluation); overlap between them is not ruled out.
+  - name: zoo-prompt-injection
+    kind: onnx_text
+    domain: language
+    title: Prompt injection
+    description: Whether a prompt to an LLM tries to override its instructions. DeBERTa-v3 from Protect AI.
+    model:
+      ref: protectai/deberta-v3-base-prompt-injection-v2
+      include: ["onnx/*"]
+    source: huggingface
+    ref: deepset/prompt-injections
+    include: ["data/*"]
+    table: test
+    calibration_table: train
+    text_column: text
+    target: label
+    positive_label: "1"
+    model_label: INJECTION
+    display_labels: [safe, injection]
+    sample: 100
+    calibration: 400
+    caveat: Deepset labels more prompts as injections than this model does; its threshold calibrates to the lowest allowed (0.01) and it still finds about half. Small test split (116 rows, some German); training overlap not ruled out.

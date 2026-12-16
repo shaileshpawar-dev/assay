@@ -45,6 +45,10 @@ class Step(Exception):
         self.step = step
 
 
+class Kept(Exception):
+    """The candidate did not beat production, which keeps serving."""
+
+
 class Api:
     def __init__(self, base: str, engineer_key: str | None, approver_key: str | None) -> None:
         self.client = httpx.Client(base_url=base.rstrip("/"), timeout=120.0)
@@ -87,20 +91,15 @@ def build(api: Api, entry: ZooEntry, timeout: float, out: dict[str, Any]) -> dic
     started = time.monotonic()
 
     # 1. Import the dataset (reused when this revision was imported before).
-    reply = api.post(
-        "/api/v1/hub/imports", {"source": entry.source, "kind": "dataset", "ref": entry.ref}
-    )
-    if reply.status_code not in (200, 202):
-        raise Step("import", _error(reply))
-    record = reply.json()["import"]
-    record = api.wait(
-        f"/api/v1/hub/imports/{record['id']}", "status", TERMINAL_IMPORT, timeout
-    )
-    if record["status"] != "done" or not record["dataset_versions"]:
-        raise Step("import", record.get("error") or "no table was registered")
+    record = _import(api, entry.source, "dataset", entry.ref, entry.include, timeout)
+    if not record["dataset_versions"]:
+        raise Step("import", "no table was registered")
     out["import_id"] = record["id"]
     out["licence"] = record["licence"]
-    out["dataset_version"] = record["dataset_versions"][0]
+    out["dataset_version"] = _table(api, record, entry.table)
+    calibration_version = (
+        _table(api, record, entry.calibration_table) if entry.calibration_table else None
+    )
     if entry.clean:
         reply = api.post(
             f"/api/v1/datasets/{out['dataset_version']}/derive",
@@ -116,36 +115,38 @@ def build(api: Api, entry: ZooEntry, timeout: float, out: dict[str, Any]) -> dic
         out["dataset_version"] = cleaned["version"]
         out["rows_dropped"] = cleaned["dropped"]
 
-    # 2. AutoML. The winner becomes a version; the gate decides Staging.
-    body: dict[str, Any] = {
-        "dataset_version": out["dataset_version"],
-        "target_column": entry.target,
-        "model_name": entry.name,
-        "max_models": entry.max_models,
-        "tune": entry.tune,
-    }
-    if entry.positive_label:
-        body["positive_label"] = entry.positive_label
-    reply = api.post("/api/v1/automl/runs", body)
-    if reply.status_code != 202:
-        raise Step("automl", _error(reply))
-    run = api.wait(reply.json()["poll"], "status", TERMINAL_RUN, timeout)
-    if run["status"] != "completed":
-        raise Step("automl", run.get("error") or run["status"])
-    version = run.get("best_model_version")
-    out["version"] = version
-    out["algorithm"] = run.get("best_algorithm")
-    out["positive_label"] = run.get("positive_label")
+    # 2. A candidate version: AutoML trains one, or a pretrained model is
+    #    evaluated. Either way the gate decides Staging.
+    promotion = (
+        _train(api, entry, out, timeout)
+        if entry.kind == "tabular"
+        else _evaluate(api, entry, out, timeout, calibration_version)
+    )
+    version = out["version"]
     metrics: dict[str, Any] = {}
     if version is not None:
-        # The version records its own held-out metrics, refused or not.
+        # The version records its own metrics, refused or not.
         metrics = (
             api.get(f"/api/v1/models/{entry.name}/versions/{version}").get("metrics") or {}
         )
     out["metrics"] = {
         k: round(float(metrics[k]), 4) for k in ("roc_auc", "f1", "accuracy") if k in metrics
     }
-    promotion = run.get("promotion") or {}
+    if not promotion.get("promoted") and not promotion.get("failed_checks"):
+        # Every check passed but the champion held: the candidate did not beat
+        # the model already serving. The zoo entry still serves -- that one.
+        current = api.client.get(
+            f"/api/v1/models/{entry.name}/production", headers=api.engineer
+        )
+        serving = (
+            (current.json().get("production") or {}) if current.status_code == 200 else {}
+        )
+        if serving.get("version"):
+            out["candidate_version"] = version
+            out["version"] = serving["version"]
+            out["kept"] = promotion.get("reason")
+            out["seconds"] = round(time.monotonic() - started, 1)
+            raise Kept(out["kept"])
     if not promotion.get("promoted"):
         out["refused_checks"] = promotion.get("failed_checks")
         raise Step("gate", promotion.get("reason") or "the gate refused the candidate")
@@ -181,6 +182,102 @@ def build(api: Api, entry: ZooEntry, timeout: float, out: dict[str, Any]) -> dic
     return out
 
 
+def _import(
+    api: Api, source: str, kind: str, ref: str, include: list[str], timeout: float
+) -> dict[str, Any]:
+    reply = api.post(
+        "/api/v1/hub/imports", {"source": source, "kind": kind, "ref": ref, "include": include}
+    )
+    if reply.status_code not in (200, 202):
+        raise Step("import", _error(reply))
+    record = reply.json()["import"]
+    record = api.wait(
+        f"/api/v1/hub/imports/{record['id']}", "status", TERMINAL_IMPORT, timeout
+    )
+    if record["status"] != "done":
+        raise Step("import", record.get("error") or record["status"])
+    return record
+
+
+def _train(api: Api, entry: ZooEntry, out: dict[str, Any], timeout: float) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "dataset_version": out["dataset_version"],
+        "target_column": entry.target,
+        "model_name": entry.name,
+        "max_models": entry.max_models,
+        "tune": entry.tune,
+    }
+    if entry.positive_label:
+        body["positive_label"] = entry.positive_label
+    reply = api.post("/api/v1/automl/runs", body)
+    if reply.status_code != 202:
+        raise Step("automl", _error(reply))
+    run = api.wait(reply.json()["poll"], "status", TERMINAL_RUN, timeout)
+    if run["status"] != "completed":
+        raise Step("automl", run.get("error") or run["status"])
+    out["version"] = run.get("best_model_version")
+    out["algorithm"] = run.get("best_algorithm")
+    out["positive_label"] = run.get("positive_label")
+    return run.get("promotion") or {}
+
+
+def _table(api: Api, record: dict[str, Any], suffix: str | None) -> str:
+    """The import's dataset version whose name ends with ``suffix``, or its first."""
+    versions = record["dataset_versions"]
+    if suffix is None:
+        return versions[0]
+    for version in versions:
+        name = api.get(f"/api/v1/datasets/{version}")["dataset_name"]
+        if name.split("-0000")[0].endswith(suffix):
+            return version
+    raise Step("import", f"no table named *{suffix} among {len(versions)} registered")
+
+
+def _evaluate(
+    api: Api,
+    entry: ZooEntry,
+    out: dict[str, Any],
+    timeout: float,
+    calibration_version: str | None = None,
+) -> dict[str, Any]:
+    assert entry.model is not None
+    model = _import(
+        api, entry.model.source, "model", entry.model.ref, entry.model.include, timeout
+    )
+    out["model_import_id"] = model["id"]
+    out["model_ref"] = f"{entry.model.ref}@{model['revision']}"
+    out["model_licence"] = model["licence"]
+    reply = api.post(
+        f"/api/v1/hub/imports/{model['id']}/evaluate",
+        {
+            "model_name": entry.name,
+            "dataset_version": out["dataset_version"],
+            "text_column": entry.text_column,
+            "target": entry.target,
+            "positive_label": entry.positive_label,
+            "model_label": entry.model_label,
+            "display_labels": entry.display_labels,
+            "sample": entry.sample,
+            "calibration": entry.calibration,
+            "calibration_dataset_version": calibration_version,
+        },
+    )
+    if reply.status_code != 202:
+        raise Step("evaluate", _error(reply))
+    job = api.wait(f"/api/v1/jobs/{reply.json()['job_id']}", "status", TERMINAL_JOB, timeout)
+    if job["status"] != "succeeded":
+        raise Step("evaluate", job.get("error") or job["status"])
+    result = job["result"]
+    out["version"] = result["model_version"]
+    out["algorithm"] = f"onnx:{entry.model.ref}"
+    out["positive_label"] = entry.positive_label
+    out["evaluated_rows"] = result["rows"]
+    out["threshold"] = result["threshold"]
+    if entry.caveat:
+        out["caveat"] = entry.caveat
+    return result["promotion"]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
@@ -213,6 +310,11 @@ def main(argv: list[str] | None = None) -> int:
             auc = out["metrics"].get("roc_auc")
             print(
                 f"serving   v{out['version']}  {out['algorithm']:<24} roc_auc {auc:.3f}  ({out['seconds']}s)"
+            )
+        except Kept as kept:
+            out["outcome"] = "serving"
+            print(
+                f"serving   v{out['version']}  (kept; candidate v{out['candidate_version']}: {kept})"
             )
         except Step as stop:
             out.update(outcome=f"stopped_at_{stop.step}", reason=str(stop))

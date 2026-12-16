@@ -42,7 +42,7 @@ logger = get_logger(__name__)
 
 QUEUED, RUNNING, DONE, FAILED = "queued", "running", "done", "failed"
 WEIGHT_SUFFIXES = frozenset({".safetensors", ".onnx", ".gguf"})
-TABULAR_SUFFIXES = frozenset({".csv", ".tsv", ".parquet"})
+TABULAR_SUFFIXES = frozenset({".csv", ".tsv", ".parquet", ".jsonl"})
 MAX_DATASETS_PER_IMPORT = 10
 _JSON_FIELDS = ("include_patterns", "files", "refused", "dataset_versions", "extra")
 _SAFE_SEGMENT = re.compile(r"[^A-Za-z0-9._-]+")
@@ -356,6 +356,10 @@ def _register_tables(
         try:
             if suffix == ".parquet":
                 frame = pd.read_parquet(path)
+            elif suffix == ".jsonl":
+                # One flat record per line, as Hugging Face datasets ship them;
+                # nested values stay as text rather than becoming columns.
+                frame = pd.read_json(path, lines=True, dtype=False)
             else:
                 frame = pd.read_csv(
                     path, sep="\t" if suffix == ".tsv" else ",", low_memory=False

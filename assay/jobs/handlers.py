@@ -22,6 +22,7 @@ DEPLOYMENT = "deployment"
 DRIFT_SCAN = "drift_scan"
 PROMPT_EVALUATION = "prompt_evaluation"
 HUB_IMPORT = "hub_import"
+HUB_EVALUATE = "hub_evaluate"
 
 
 # --------------------------------------------------------------------------- #
@@ -294,3 +295,15 @@ def run_hub_import(ctx: JobContext) -> dict[str, Any]:
     except BaseException as exc:
         fail_import(import_id, str(exc) or type(exc).__name__)
         raise
+
+
+@handler(HUB_EVALUATE)
+def run_hub_evaluation(ctx: JobContext) -> dict[str, Any]:
+    from assay.hub.evaluate import EvaluationRequest, run_evaluation
+
+    ctx.link(ctx.payload["import_id"])
+    return run_evaluation(
+        ctx.payload["import_id"],
+        EvaluationRequest.model_validate(ctx.payload["request"]),
+        actor=ctx.payload.get("actor") or "system",
+    )

@@ -17,6 +17,7 @@ from assay.api.security import request_actor
 from assay.core.config import get_settings
 from assay.core.exceptions import AssayError
 from assay.hub import importer
+from assay.hub.evaluate import EvaluationRequest, check_request
 from assay.hub.licences import LICENCE_CLASSES
 from assay.hub.sources import enabled_sources, get_source
 
@@ -196,3 +197,22 @@ def zoo() -> dict[str, Any]:
     from assay.hub.zoo import zoo_status
 
     return zoo_status()
+
+
+@router.post(
+    "/imports/{import_id}/evaluate",
+    status_code=202,
+    summary="Evaluate an imported ONNX text model on labelled data, then gate it",
+)
+def evaluate_import(import_id: str, body: EvaluationRequest, http: Request) -> dict[str, Any]:
+    from assay.jobs.runner import get_job_runner
+
+    record = importer.get_import(import_id)
+    check_request(record, body)
+    job = get_job_runner().submit(
+        "hub_evaluate",
+        {"import_id": import_id, "request": body.model_dump(), "actor": request_actor(http)},
+        resource_id=import_id,
+        requested_by=request_actor(http),
+    )
+    return {"job_id": job["id"], "model_name": body.model_name}
