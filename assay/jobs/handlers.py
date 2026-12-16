@@ -21,6 +21,8 @@ RETRAINING = "retraining"
 DEPLOYMENT = "deployment"
 DRIFT_SCAN = "drift_scan"
 PROMPT_EVALUATION = "prompt_evaluation"
+HUB_IMPORT = "hub_import"
+HUB_EVALUATE = "hub_evaluate"
 
 
 # --------------------------------------------------------------------------- #
@@ -269,3 +271,39 @@ def run_prompt_evaluation(ctx: JobContext) -> dict[str, Any]:
     )
     ctx.link(result["id"])
     return result
+
+
+# --------------------------------------------------------------------------- #
+# Hub imports
+# --------------------------------------------------------------------------- #
+def _lose_hub_import(job: dict[str, Any], reason: str) -> None:
+    from assay.hub.importer import fail_import
+
+    import_id = (job.get("payload") or {}).get("import_id")
+    if import_id:
+        fail_import(import_id, reason)
+
+
+@handler(HUB_IMPORT, on_lost=_lose_hub_import)
+def run_hub_import(ctx: JobContext) -> dict[str, Any]:
+    from assay.hub.importer import fail_import, run_import
+
+    import_id = ctx.payload["import_id"]
+    ctx.link(import_id)
+    try:
+        return run_import(import_id, checkpoint=ctx.checkpoint)
+    except BaseException as exc:
+        fail_import(import_id, str(exc) or type(exc).__name__)
+        raise
+
+
+@handler(HUB_EVALUATE)
+def run_hub_evaluation(ctx: JobContext) -> dict[str, Any]:
+    from assay.hub.evaluate import EvaluationRequest, run_evaluation
+
+    ctx.link(ctx.payload["import_id"])
+    return run_evaluation(
+        ctx.payload["import_id"],
+        EvaluationRequest.model_validate(ctx.payload["request"]),
+        actor=ctx.payload.get("actor") or "system",
+    )

@@ -42,6 +42,11 @@ dependencies = [
     "psutil>=5.9",
     # Hallmark signatures (Ed25519); see docs/hallmarks.md.
     "cryptography>=42",
+    # Imported ONNX text models (docs/zoo.md); both run no code from the model.
+    # tokenizers 1.0.0 on PyPI calls itself "not for release yet" and drops
+    # the encoding API, hence the ceiling.
+    "onnxruntime>=1.20",
+    "tokenizers>=0.21,<1",
 ]
 
 [project.optional-dependencies]
@@ -72,6 +77,8 @@ dev = [
     "moto[s3]>=5.0",
     # Digests are checked over generated content (tests/property).
     "hypothesis>=6.100",
+    # Tests build a tiny ONNX text classifier instead of downloading one.
+    "onnx>=1.16",
     "ruff>=0.6",
     "black>=24.0",
     "mypy>=1.11",

@@ -116,7 +116,10 @@ pass (drift → retrain, with no retraining loop).
 
 | Area | What works |
 |---|---|
-| **Datasets** | CSV upload, content-addressed immutable versions, validation against the dataset's own contract, preview, column profile, lineage (which models trained on it, which versions derive from it) |
+| **Datasets** | CSV upload, content-addressed immutable versions, validation against the dataset's own contract, preview, column profile, lineage (which models trained on it, which versions derive from it); derived clean-up versions without duplicate or incomplete rows, linked to their source |
+| **Hub** | one search over Hugging Face, Kaggle and OpenML; imports at an exact revision with licence classes, approver exceptions, SHA-256 per file, and no code-carrying formats (pickle, `.bin`, Keras) — see [docs/hub.md](docs/hub.md) |
+| **Assay Zoo** | ready-to-use models across nine domains, built through the public API from [`zoo/zoo.yaml`](zoo/zoo.yaml) and serving only under production hallmarks: tabular models trained here, and pretrained ONNX text models (sentiment, prompt injection, toxicity) evaluated here on data they were not trained on; the gate's refusals stay listed — see [docs/zoo.md](docs/zoo.md) |
+| **Model packages** | any version downloads as a zip with its model card and signed hallmark, and a `verify.py` that checks file, record, digest and signature offline — see [docs/zoo.md](docs/zoo.md#downloading-a-model) |
 | **Profiling / AutoML** | target recommendation with evidence, problem-type detection, candidate selection, ranked leaderboard with a recorded ranking rule |
 | **Training** | sklearn pipelines with in-pipeline preprocessing, optional hyperparameter search (local random/grid), threshold selection, measured inference latency, MLflow or local tracking |
 | **Named models** | many models side by side, each with its own versions, endpoint, signature and lineage; a name keeps one target and class pair |
@@ -456,6 +459,8 @@ recommendations are deterministic rules, not a model choosing models.
 | [`workflow.md`](docs/workflow.md) | the guided New ML Project path, step by step |
 | [`jobs.md`](docs/jobs.md) | jobs, the worker, recovery, cancellation, automation |
 | [`datasets.md`](docs/datasets.md) | upload, content-addressed versions, validation |
+| [`hub.md`](docs/hub.md) | searching and importing from Hugging Face, Kaggle and OpenML |
+| [`zoo.md`](docs/zoo.md) | the Assay Zoo: what is in it, refusals, rebuilding |
 | [`training.md`](docs/training.md) | training runs, execution model |
 | [`automl.md`](docs/automl.md) | profiling, target inference, candidate ranking |
 | [`mlops.md`](docs/mlops.md) | registry, gates, retraining |

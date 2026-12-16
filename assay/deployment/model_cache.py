@@ -131,9 +131,18 @@ class ModelCache:
         self._check_file(model_version, local_path)
 
         try:
-            import joblib
+            from assay.hub.onnx_text import is_package, load_package
 
-            pipeline = joblib.load(local_path)
+            if is_package(local_path):
+                # Data, not code: unpacked by the safe extractor, hashed
+                # member by member, run by ONNX Runtime.
+                pipeline = load_package(
+                    local_path, self.settings.paths.models_dir / "_cache" / "onnx"
+                )
+            else:
+                import joblib
+
+                pipeline = joblib.load(local_path)
         except Exception as exc:
             raise ModelNotLoadedError(
                 f"could not deserialise model {model_name} v{version}: {exc}",
@@ -248,7 +257,7 @@ class ModelCache:
             / "_cache"
             / model_version.name
             / str(model_version.version)
-            / "model.joblib"
+            / ("model.onnx.zip" if uri.endswith(".onnx.zip") else "model.joblib")
         )
         try:
             path = resolve_uri_to_local(uri, destination)

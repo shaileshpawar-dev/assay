@@ -1,0 +1,264 @@
+# The Assay Zoo: ready-to-use models, each rebuilt from this file by
+# `python -m scripts.build_zoo` and served only under a hallmark (docs/zoo.md).
+#
+# Every dataset and model is openly licensed: tabular data from OpenML,
+# text models and their evaluation data from Hugging Face. A model's positive class
+# is the rarer class unless `positive_label` names it. `clean` trains on a
+# derived version without duplicate or incomplete rows, linked to the import;
+# `tune` runs a hyperparameter search per candidate.
+version: 1
+models:
+  # ---------------------------------------------------------------- health
+  - name: zoo-diabetes
+    domain: health
+    title: Diabetes onset
+    description: Whether a patient shows signs of diabetes, from eight clinical measurements.
+    source: openml
+    ref: "37"
+    target: class
+    positive_label: tested_positive
+  - name: zoo-breast-cancer
+    domain: health
+    title: Breast cancer diagnosis
+    description: Whether a breast mass is malignant, from imaged cell nuclei (Wisconsin diagnostic).
+    source: openml
+    ref: "1510"
+    target: Class
+  - name: zoo-liver-disease
+    domain: health
+    title: Liver disease
+    description: Whether a patient has liver disease, from blood tests (Indian Liver Patient).
+    source: openml
+    ref: "1480"
+    target: Class
+    clean: [duplicates]
+    tune: true
+  - name: zoo-blood-donation
+    domain: health
+    title: Blood donation return
+    description: Whether a past donor gives blood again, from donation history.
+    source: openml
+    ref: "1464"
+    target: Class
+    clean: [duplicates]
+    tune: true
+  - name: zoo-eye-state
+    domain: health
+    title: Eye state from EEG
+    description: Whether the eyes are open or closed, from fourteen EEG channels.
+    source: openml
+    ref: "1471"
+    target: Class
+  # --------------------------------------------------------------- finance
+  - name: zoo-credit-risk
+    domain: finance
+    title: Credit risk
+    description: Whether a loan applicant is a bad credit risk (German credit).
+    source: openml
+    ref: "31"
+    target: class
+    positive_label: bad
+    tune: true
+  - name: zoo-credit-approval
+    domain: finance
+    title: Credit card approval
+    description: Whether a credit card application is approved (Australian credit).
+    source: openml
+    ref: "40981"
+    target: A15
+  - name: zoo-bank-marketing
+    domain: finance
+    title: Term deposit uptake
+    description: Whether a bank customer subscribes to a term deposit after a call campaign.
+    source: openml
+    ref: "1461"
+    target: Class
+  - name: zoo-income
+    domain: finance
+    title: Income over 50K
+    description: Whether a person earns over 50K a year, from census attributes (Adult).
+    source: openml
+    ref: "1590"
+    target: class
+    positive_label: ">50K"
+    clean: [missing]
+  # ------------------------------------------------------------- customers
+  - name: zoo-telecom-churn
+    domain: customers
+    title: Telecom churn
+    description: Whether a telecom customer leaves, from usage and plan details.
+    source: openml
+    ref: "40701"
+    target: class
+  - name: zoo-telco-churn
+    domain: customers
+    title: Telco customer churn
+    description: Whether a customer cancels, from contract, services and billing (IBM Telco).
+    source: openml
+    ref: "42178"
+    target: Churn
+    positive_label: "Yes"
+  # -------------------------------------------------------------- security
+  - name: zoo-spam
+    domain: security
+    title: Spam email
+    description: Whether an email is spam, from word and character frequencies.
+    source: openml
+    ref: "44"
+    target: class
+    clean: [duplicates]
+  - name: zoo-phishing
+    domain: security
+    title: Phishing website
+    description: Whether a website is phishing, from thirty URL and page features.
+    source: openml
+    ref: "4534"
+    target: Result
+    clean: [duplicates]
+  - name: zoo-banknote
+    domain: security
+    title: Forged banknote
+    description: Whether a banknote is forged, from wavelet features of its image.
+    source: openml
+    ref: "1462"
+    target: Class
+  # ------------------------------------------------------ software quality
+  - name: zoo-defects-kc1
+    domain: software
+    title: Defective module (KC1)
+    description: Whether a software module has defects, from code metrics (NASA KC1).
+    source: openml
+    ref: "1067"
+    target: defects
+    clean: [duplicates]
+  - name: zoo-defects-pc1
+    domain: software
+    title: Defective module (PC1)
+    description: Whether a software module has defects, from code metrics (NASA PC1).
+    source: openml
+    ref: "1068"
+    target: defects
+    clean: [duplicates]
+  # ---------------------------------------------------- energy and earth
+  - name: zoo-electricity-price
+    domain: energy
+    title: Electricity price direction
+    description: Whether the electricity price rises, from demand and transfer (New South Wales).
+    source: openml
+    ref: "151"
+    target: class
+  - name: zoo-diseased-trees
+    domain: energy
+    title: Diseased trees from satellite
+    description: Whether an area holds diseased trees, from satellite image features (Wilt).
+    source: openml
+    ref: "40983"
+    target: class
+  # --------------------------------------------------------------- science
+  - name: zoo-gamma-telescope
+    domain: science
+    title: Gamma-ray events
+    description: Whether a telescope event is a gamma ray or background (MAGIC).
+    source: openml
+    ref: "1120"
+    target: "class:"
+  - name: zoo-biodegradable
+    domain: science
+    title: Biodegradable chemicals
+    description: Whether a chemical is readily biodegradable, from molecular descriptors.
+    source: openml
+    ref: "1494"
+    target: Class
+  - name: zoo-phoneme
+    domain: science
+    title: Nasal or oral vowel
+    description: Whether a speech sound is nasal or oral, from five spectral features.
+    source: openml
+    ref: "1489"
+    target: Class
+  # ----------------------------------------------------------------- games
+  - name: zoo-chess-endgame
+    domain: games
+    title: Chess endgame win
+    description: Whether White can win a king-and-rook against king-and-pawn endgame.
+    source: openml
+    ref: "3"
+    target: class
+    positive_label: won
+  - name: zoo-defects-pc4
+    domain: software
+    title: Defective module (PC4)
+    description: Whether a software module has defects, from code metrics (NASA PC4).
+    source: openml
+    ref: "1049"
+    target: c
+    clean: [duplicates]
+  - name: zoo-defects-pc3
+    domain: software
+    title: Defective module (PC3)
+    description: Whether a software module has defects, from code metrics (NASA PC3).
+    source: openml
+    ref: "1050"
+    target: c
+    clean: [duplicates]
+
+  # -------------------------------------------------------------- language
+  # Pretrained ONNX text classifiers from Hugging Face. Each is evaluated
+  # here on labelled data it was not trained on, as far as its card says,
+  # then gated like any trained model. Nothing is fine-tuned. `calibration`
+  # chooses the threshold on that many other rows, never evaluated on.
+  - name: zoo-review-sentiment
+    kind: onnx_text
+    domain: language
+    title: Review sentiment
+    description: Whether a product review is positive. DistilBERT fine-tuned on film reviews (SST-2), checked on Amazon reviews.
+    model:
+      ref: distilbert/distilbert-base-uncased-finetuned-sst-2-english
+      include: ["onnx/*"]
+    source: huggingface
+    ref: fancyzhx/amazon_polarity
+    include: ["amazon_polarity/test-*"]
+    text_column: content
+    target: label
+    positive_label: "1"
+    model_label: POSITIVE
+    display_labels: [negative, positive]
+    caveat: Out of domain on purpose; the model was trained on film reviews, not products.
+  - name: zoo-toxic-comments
+    kind: onnx_text
+    domain: language
+    title: Toxic comments
+    description: Whether an online comment is toxic. A small quantised MiniLM trained on Jigsaw comments.
+    model:
+      ref: minuva/MiniLMv2-toxic-jigsaw-onnx
+    source: huggingface
+    ref: mteb/toxic_conversations_50k
+    include: ["test.jsonl"]
+    text_column: text
+    target: label
+    positive_label: "1"
+    model_label: toxic
+    display_labels: [not toxic, toxic]
+    calibration: 1000
+    caveat: Both come from Jigsaw competitions (2018 training, 2019 evaluation); overlap between them is not ruled out.
+  - name: zoo-prompt-injection
+    kind: onnx_text
+    domain: language
+    title: Prompt injection
+    description: Whether a prompt to an LLM tries to override its instructions. DeBERTa-v3 from Protect AI.
+    model:
+      ref: protectai/deberta-v3-base-prompt-injection-v2
+      include: ["onnx/*"]
+    source: huggingface
+    ref: deepset/prompt-injections
+    include: ["data/*"]
+    table: test
+    calibration_table: train
+    text_column: text
+    target: label
+    positive_label: "1"
+    model_label: INJECTION
+    display_labels: [safe, injection]
+    sample: 100
+    calibration: 400
+    caveat: Deepset labels more prompts as injections than this model does; its threshold calibrates to the lowest allowed (0.01) and it still finds about half. Small test split (116 rows, some German); training overlap not ruled out.

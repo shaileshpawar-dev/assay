@@ -168,6 +168,24 @@ def get_version(name: str, version: int) -> ModelVersion:
     return get_registry().get(name, version)
 
 
+@router.get(
+    "/{name}/versions/{version}/package",
+    summary="Download a version as a zip that verifies offline against its hallmark",
+    response_class=Response,
+)
+def download_package(name: str, version: int) -> Response:
+    from assay.core.audit import audit
+    from assay.release.package import build_model_package
+
+    file_name, content = build_model_package(name, version)
+    audit("model.package", "model", f"{name}:{version}", outcome="success", bytes=len(content))
+    return Response(
+        content,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{file_name}"'},
+    )
+
+
 @router.get("/{name}/production", summary="Current production version")
 def production(name: str) -> dict[str, Any]:
     registry = get_registry()

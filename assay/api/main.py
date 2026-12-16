@@ -26,6 +26,7 @@ from assay.api.routes import (
     experiments,
     hallmarks,
     health,
+    hub,
     invoke,
     jobs,
     llm,
@@ -102,6 +103,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     _restore_serving_state(settings)
     _warm_models(settings)
+    _warm_hub(settings)
 
     if settings.monitoring.metrics_enabled:
         from assay.monitoring.resource_monitor import get_resource_monitor
@@ -119,6 +121,27 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         get_resource_monitor().stop()
     logger.info("api.stopped")
+
+
+def _warm_hub(settings: Settings) -> None:
+    """Fetch OpenML's dataset list in the background, so the first search is fast.
+
+    The list is slow to serve and is cached on disk for a day; a failure here
+    only means the first search fetches it instead.
+    """
+    if settings.environment == "test" or "openml" not in settings.hub.sources:
+        return
+    import threading
+
+    def warm() -> None:
+        try:
+            from assay.hub.sources import get_source
+
+            get_source("openml").search("", "dataset", 1)
+        except Exception as exc:  # network down: search will retry
+            logger.info("hub.warm_failed", extra={"error": str(exc)})
+
+    threading.Thread(target=warm, name="assay-hub-warm", daemon=True).start()
 
 
 def _warm_models(settings: Settings) -> None:
@@ -354,6 +377,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(hallmarks.router)
     app.include_router(routing.router)
     app.include_router(invoke.router)
+    app.include_router(hub.router)
 
     # The console is a handful of static assets rather than one giant inlined
     # file. Mounted read-only from inside the image; the auth middleware

@@ -19,6 +19,7 @@ from typing import Annotated, Any
 
 import pandas as pd
 from fastapi import APIRouter, Query, Request
+from pydantic import BaseModel, Field
 
 from assay.core.audit import audit
 from assay.core.exceptions import AssayError, DatasetNotFoundError
@@ -193,6 +194,82 @@ def dataset_limits() -> dict[str, Any]:
         "max_preview_rows": MAX_PREVIEW_ROWS,
         "accepted_suffixes": sorted(ALLOWED_SUFFIXES),
         "accepted_formats": ["CSV"],
+    }
+
+
+class DeriveRequest(BaseModel):
+    drop_duplicates: bool = Field(default=False, description="Keep each distinct row once.")
+    drop_missing_rows: bool = Field(
+        default=False, description="Drop rows with any missing value."
+    )
+
+
+@router.post(
+    "/{version}/derive",
+    status_code=201,
+    summary="Derive a cleaned version: without duplicate or incomplete rows",
+)
+def derive_dataset(version: str, body: DeriveRequest) -> dict[str, Any]:
+    """Register a new version with duplicate and/or incomplete rows removed.
+
+    The original is never changed: the result is a separate, content-addressed
+    version whose lineage names the original and whose description records
+    exactly what was dropped. Validation refuses training data with too many
+    exact duplicates (a duplicate split across train and test inflates every
+    held-out metric) or too many missing values; this is the recorded way to
+    answer that refusal, rather than loosening the rule.
+    """
+    if not (body.drop_duplicates or body.drop_missing_rows):
+        raise DatasetUploadError(
+            "choose at least one of drop_duplicates and drop_missing_rows"
+        )
+    from assay.data.versioning import get_dataset_registry
+
+    registry = get_dataset_registry()
+    source = registry.get(version)
+    frame = registry.load(version)
+    derived_frame = frame
+    steps: list[str] = []
+    if body.drop_missing_rows:
+        before = len(derived_frame)
+        derived_frame = derived_frame.dropna(ignore_index=True)
+        steps.append(f"{before - len(derived_frame)} incomplete")
+    if body.drop_duplicates:
+        before = len(derived_frame)
+        derived_frame = derived_frame.drop_duplicates(ignore_index=True)
+        steps.append(f"{before - len(derived_frame)} duplicate")
+    dropped = len(frame) - len(derived_frame)
+    if dropped == 0:
+        return {"version": source.version, "derived": False, "rows": len(frame), "dropped": 0}
+    if derived_frame.empty:
+        raise DatasetUploadError("cleaning would leave no rows", version=version)
+    derived = registry.register_frame(
+        derived_frame,
+        dataset_name=source.dataset_name,
+        filename=f"{source.dataset_name}-clean.csv",
+        description=(
+            f"{source.version} cleaned: kept {len(derived_frame)} of {len(frame)} rows, "
+            f"dropped {' and '.join(steps)}"
+        ),
+        use_dvc=False,
+        parent_version=source.version,
+    )
+    audit(
+        "dataset.derive",
+        "dataset",
+        derived.version,
+        parent=source.version,
+        rows=len(derived_frame),
+        dropped=dropped,
+        drop_duplicates=body.drop_duplicates,
+        drop_missing_rows=body.drop_missing_rows,
+    )
+    return {
+        "version": derived.version,
+        "derived": True,
+        "parent_version": source.version,
+        "rows": len(derived_frame),
+        "dropped": dropped,
     }
 
 

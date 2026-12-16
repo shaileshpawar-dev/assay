@@ -47,6 +47,10 @@ requests>=2.32
 
 # --- hallmark signatures (Ed25519, docs/hallmarks.md) ---
 cryptography>=42
+# Imported ONNX text models; tokenizers 1.0.0 is a pre-release rework without
+# the encoding API.
+onnxruntime>=1.20
+tokenizers>=0.21,<1
 
 # --- known advisories in the resolved tree (checked, not ignored) ---
 # `pip-audit -r requirements.txt` reports two. Neither is remediable here:
