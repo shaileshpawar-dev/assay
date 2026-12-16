@@ -44,6 +44,7 @@ DOMAINS = frozenset(
         "audit",
         "gateway_deployment",
         "prompt_evaluation",
+        "hub_import",
     }
 )
 

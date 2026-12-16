@@ -27,7 +27,7 @@ from assay.core.logging import get_logger
 
 logger = get_logger(__name__)
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
@@ -554,6 +554,57 @@ PORTABLE_SCHEMA_STATEMENTS: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS ix_canary_runs_route ON canary_runs (route, created_at)",
     "CREATE UNIQUE INDEX IF NOT EXISTS ux_canary_runs_running ON canary_runs (route) "
     "WHERE status = 'running'",
+    # ---------------- hub (v9) --------------------------------------------- #
+    # One row per import of one item at one exact revision (docs/hub.md).
+    # ``files`` lists every file kept with its size and sha256; ``digest``
+    # covers that list, so two imports of the same bytes share a digest.
+    """
+    CREATE TABLE IF NOT EXISTS hub_imports (
+        id TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        ref TEXT NOT NULL,
+        revision TEXT,
+        title TEXT,
+        url TEXT,
+        licence TEXT,
+        licence_class TEXT NOT NULL,
+        licence_exception_id TEXT,
+        status TEXT NOT NULL,
+        include_patterns TEXT NOT NULL DEFAULT '[]',
+        files TEXT NOT NULL DEFAULT '[]',
+        refused TEXT NOT NULL DEFAULT '[]',
+        skipped INTEGER NOT NULL DEFAULT 0,
+        total_bytes INTEGER NOT NULL DEFAULT 0,
+        digest TEXT,
+        dataset_versions TEXT NOT NULL DEFAULT '[]',
+        extra TEXT NOT NULL DEFAULT '{}',
+        storage_path TEXT,
+        job_id TEXT,
+        error TEXT,
+        requested_by TEXT,
+        created_at TEXT NOT NULL,
+        finished_at TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_hub_imports_item ON hub_imports (source, kind, ref, created_at)",
+    # An approver's recorded permission to import one item whose licence class
+    # the hub policy does not allow. Immutable: a new decision is a new row.
+    """
+    CREATE TABLE IF NOT EXISTS hub_licence_exceptions (
+        id TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        ref TEXT NOT NULL,
+        licence TEXT,
+        licence_class TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        approved_by TEXT,
+        created_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_hub_licence_exceptions_item "
+    "ON hub_licence_exceptions (source, kind, ref)",
 )
 
 

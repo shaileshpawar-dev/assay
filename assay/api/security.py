@@ -76,6 +76,8 @@ APPROVER_PATHS = (
     re.compile(r"/api/v1/hallmarks/[^/]+/(approve|reject|revoke)/?$"),
     re.compile(r"/api/v1/policies/?$"),
     re.compile(r"/api/v1/artifacts/policy/?$"),
+    # Importing despite the hub's licence policy is a governance decision.
+    re.compile(r"/api/v1/hub/licence-exceptions/?$"),
 )
 
 

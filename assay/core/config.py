@@ -524,6 +524,44 @@ class GatewayConfig(BaseModel):
     litellm: LiteLLMConfig = Field(default_factory=LiteLLMConfig)
 
 
+HubSourceName = Literal["huggingface", "kaggle", "openml"]
+HubLicenceClass = Literal[
+    "permissive",
+    "share_alike",
+    "restricted_use",
+    "non_commercial",
+    "no_derivatives",
+    "unknown",
+]
+
+
+class HubConfig(BaseModel):
+    """The model and dataset hub (docs/hub.md).
+
+    Credentials are not here: a Hugging Face token and a Kaggle key are
+    secrets, read from the environment only (``HF_TOKEN``, ``KAGGLE_USERNAME``,
+    ``KAGGLE_KEY``, or the ``ASSAY_`` forms of them).
+    """
+
+    # Where imports land; by default ``<artifacts_dir>/hub``.
+    hub_dir: Path | None = None
+    sources: list[HubSourceName] = Field(
+        default_factory=lambda: list[HubSourceName](["huggingface", "kaggle", "openml"])
+    )
+    # Licence classes an engineer may import without an approver's exception.
+    allowed_licence_classes: list[HubLicenceClass] = Field(
+        default_factory=lambda: list[HubLicenceClass](
+            ["permissive", "share_alike", "restricted_use"]
+        )
+    )
+    max_import_mb: int = Field(default=4096, ge=1, le=200_000)
+    max_files: int = Field(default=200, ge=1, le=10_000)
+    # A tabular file larger than this is kept but not loaded as a dataset.
+    max_dataset_mb: int = Field(default=200, ge=1, le=10_000)
+    timeout_seconds: float = Field(default=30.0, gt=0, le=600)
+    search_limit: int = Field(default=20, ge=1, le=100)
+
+
 class ServerConfig(BaseModel):
     host: str = "0.0.0.0"  # noqa: S104 - container binding, see docs/deployment.md
     port: int = 8000
@@ -607,6 +645,7 @@ class Settings(BaseSettings):
     invoke: InvokeConfig = Field(default_factory=InvokeConfig)
     gateway: GatewayConfig = Field(default_factory=GatewayConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
+    hub: HubConfig = Field(default_factory=HubConfig)
 
     # --- secrets: env-only, never persisted ------------------------------- #
     aws_access_key_id: SecretStr | None = None

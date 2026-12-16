@@ -95,8 +95,32 @@ Design: [gateway.md](gateway.md).
 - [x] Every new bypass-matrix row (B17–B21) has a passing named test
 - [x] A local run, end to end, through the stub upstream (`scripts/gateway_smoke.py` in CI)
 
+## Hub phases
+
+Phases 10–14 add a hub: models and datasets found on Hugging Face, Kaggle and
+OpenML, brought in safely, trained or fine-tuned, and served or downloaded --
+every one still behind a hallmark. Assay indexes these sources and downloads on
+demand with each user's own token; it never re-hosts them. Built for a small,
+trusted team: no public sign-up. Everything runs free locally; LLM fine-tuning
+runs on the user's own free Kaggle GPU quota.
+
+| Hub invariant | Rule |
+|---|---|
+| H1 | **Provenance.** Every import records its source, exact revision, licence and a digest of every file |
+| H2 | **No executable weights.** Only formats that cannot run code on load (safetensors, ONNX, GGUF, CSV, Parquet, JSON) are accepted; pickle-based files are refused |
+| H3 | **Licence policy.** A licence outside the allowed classes needs a recorded exception from an approver |
+| H4 | **No re-hosting.** Downloads use the user's own credentials; Assay stores copies only for its own use |
+
+| Phase | Outcome | Gate | Status |
+|---|---|---|---|
+| 10 | Catalogue and safe import: one search over Hugging Face, Kaggle and OpenML; licence classes and exceptions; safe formats only; caps on size, files and archive expansion; tabular imports registered as datasets | A pickle file, a zip bomb, a path-escaping archive and an unlicensed import are all refused by named tests; a live search and import from each keyless source succeed | In progress |
+| 11 | Assay Zoo: about 25 hallmarked models across 6–8 domains (tabular and ONNX text/image) and about 5 small fine-tuned LLMs in GGUF | Every zoo model reproduces from a committed script and serves only under a hallmark | Not started |
+| 12 | Train and fine-tune: AutoML on any imported table; LoRA fine-tuning sent to the user's Kaggle GPU, brought back and evaluated | A fine-tune that scores worse than its base model is refused | Not started |
+| 13 | Use and download: prediction API for ML and ONNX, gateway to Ollama for GGUF, downloadable packages with a model card, licence and evidence | A downloaded package verifies against its hallmark | Not started |
+| 14 | Monitor anywhere: per-model dashboards, data-quality reports, LLM traces, and a small SDK for models run outside Assay | Drift in a model run outside Assay raises an alert | Not started |
+
 ## Out of scope
 
 Domain applications, a home-grown gateway (LiteLLM is reused), a tracing
-backend (OpenTelemetry is exported), fine-tuning pipelines, a feature store,
+backend (OpenTelemetry is exported), GPU training on Assay's own servers, a feature store,
 an MCP gateway or agent sandbox, multi-cloud, and GPU cluster management.
